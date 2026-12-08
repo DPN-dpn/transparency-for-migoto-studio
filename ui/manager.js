@@ -1,0 +1,386 @@
+/**
+ * ui/manager.js
+ * 반투명 주입기 메인 탭 컨트롤러
+ * - INI 및 텍스처 파일 스캔/로드, 기존 반투명 구문 자동 감지
+ * - 메모리 내 세트 편집 상태 관리
+ * - 적용 시 context.editor.proposeChanges 인라인 Diff 검토 후 반영
+ * - 워크스페이스 생명주기(폴더 변경, 파일 저장, 메모리 초기화) 동기화
+ */
+import '../style.css';
+import {
+  toElement,
+  scanIniFiles,
+  scanTextureFiles,
+  generateId,
+} from '../core/utils.js';
+import { parseIniForTransparency } from '../core/parser.js';
+import { generateModifiedIni, validateSet } from '../core/generator.js';
+import { createToolbar } from '../components/toolbar.js';
+import { createSetListPane } from './set_list.js';
+import { createSetEditorPane } from './set_editor.js';
+
+function cloneSets(sets) {
+  return (sets || []).map(s => ({
+    ...s,
+    selectedDrawIds: [...(s.selectedDrawIds || [])],
+  }));
+}
+
+export async function renderTransparencyManagerTab(container, context) {
+  let iniFiles = await scanIniFiles(context);
+  let currentIniPath = iniFiles.length > 0 ? iniFiles[0].path : null;
+  let isApplying = false;
+
+  async function loadIniContent() {
+    if (currentIniPath && typeof context.workspace?.readTextFile === 'function') {
+      try {
+        return await context.workspace.readTextFile(currentIniPath);
+      } catch (err) {
+        context.logger?.warn('readTextFile 실패, 에디터 텍스트로 대체:', err);
+      }
+    }
+    return typeof context.editor?.getText === 'function' ? context.editor.getText() : '';
+  }
+
+  async function saveIniContent(newContent) {
+    if (currentIniPath && typeof context.workspace?.writeTextFile === 'function') {
+      try {
+        await context.workspace.writeTextFile(currentIniPath, newContent);
+      } catch (err) {
+        context.logger?.warn('writeTextFile 실패:', err);
+      }
+    }
+    if (typeof context.editor?.setText === 'function') {
+      context.editor.setText(newContent);
+    }
+  }
+
+  const hasInitialFolder = Boolean(context.workspace?.getCurrentFolder?.());
+  const initialText = hasInitialFolder || currentIniPath ? await loadIniContent() : '';
+  const initialDoc = parseIniForTransparency(initialText);
+  const initialTextures = hasInitialFolder
+    ? await scanTextureFiles(context, currentIniPath)
+    : [];
+
+  const state = {
+    currentIniPath,
+    doc: initialDoc,
+    textureFiles: initialTextures,
+    sets: cloneSets(initialDoc.detectedSets),
+    selectedSetId: initialDoc.detectedSets.length > 0 ? initialDoc.detectedSets[0].id : null,
+  };
+
+  function createNewSet() {
+    const idx = state.sets.length + 1;
+    const defaultRes =
+      state.doc?.textureResources?.length > 0 ? state.doc.textureResources[0].name : '';
+
+    const newSet = {
+      id: generateId('set'),
+      name: `반투명 세트 #${idx}`,
+      isDetected: false,
+      mode: 'custom_shader',
+      selectedDrawIds: [],
+      shaderPrefix: 'CustomShaderTransparency',
+      blendUniform: true,
+      blendR: 0.8,
+      blendG: 0.8,
+      blendB: 0.8,
+      blendA: 1.0,
+      handlingSkip: true,
+      keepDrawComment: true,
+      ttlAlpha: 0.8,
+      keepTtlDrawComment: true,
+      textureSourceType: defaultRes ? 'existing' : 'file',
+      textureResource: defaultRes,
+      textureFilePath:
+        !defaultRes && state.textureFiles.length > 0
+          ? state.textureFiles[0].relativePath
+          : '',
+      maskChannel: 3,
+      maskInvert: 0,
+    };
+
+    state.sets.push(newSet);
+    state.selectedSetId = newSet.id;
+    renderAll();
+  }
+
+  function deleteSet(setId) {
+    const idx = state.sets.findIndex(s => s.id === setId);
+    if (idx === -1) return;
+    state.sets.splice(idx, 1);
+    if (state.selectedSetId === setId) {
+      state.selectedSetId = state.sets[idx]?.id || state.sets[idx - 1]?.id || null;
+    }
+    renderAll();
+  }
+
+  async function refreshTextures() {
+    const hasFolder = Boolean(context.workspace?.getCurrentFolder?.());
+    state.textureFiles = hasFolder ? await scanTextureFiles(context, currentIniPath) : [];
+  }
+
+  async function reloadDocument(silent = false) {
+    const raw = await loadIniContent();
+    const doc = parseIniForTransparency(raw);
+    await refreshTextures();
+    state.currentIniPath = currentIniPath;
+    state.doc = doc;
+    state.sets = cloneSets(doc.detectedSets);
+    state.selectedSetId = state.sets.length > 0 ? state.sets[0].id : null;
+    renderAll();
+    if (!silent && doc.detectedSets.length > 0) {
+      context.logger?.info(`기존 반투명 세트 ${doc.detectedSets.length}개 자동 감지됨.`);
+    }
+  }
+
+  async function applyChanges() {
+    if (!state.doc) {
+      context.ui.showToast('편집할 INI 문서가 로드되지 않았습니다.', 'warn');
+      return;
+    }
+
+    const invalidSets = state.sets.filter(s => validateSet(s, state.doc).length > 0);
+    if (invalidSets.length > 0) {
+      const names = invalidSets
+        .map(s => `'${s.name || '이름 없음'}' (${validateSet(s, state.doc)[0]})`)
+        .join('\n');
+      const proceed = await context.ui.confirm({
+        title: '설정이 완료되지 않은 세트가 있습니다',
+        message: `다음 세트는 설정이 불완전하여 이번 적용에서 제외됩니다:\n\n${names}\n\n나머지 유효한 세트만 적용하시겠습니까?`,
+        confirmText: '유효한 세트만 적용',
+        cancelText: '취소',
+      });
+      if (!proceed) return;
+    }
+
+    const newContent = generateModifiedIni(state.doc, state.sets);
+    if (newContent === state.doc.rawText) {
+      context.ui.showToast('변경된 내용이 없습니다.', 'info');
+      return;
+    }
+
+    isApplying = true;
+    try {
+      context.logger?.info('[반투명 주입기] 인라인 코드 비교(proposeChanges) 요청');
+
+      if (currentIniPath && typeof context.workspace?.openFile === 'function') {
+        try {
+          await context.workspace.openFile(currentIniPath);
+          await new Promise(r => setTimeout(r, 80));
+        } catch (err) {
+          context.logger?.warn('openFile 실패:', err);
+        }
+      }
+
+      if (typeof context.editor?.proposeChanges === 'function') {
+        const result = await context.editor.proposeChanges(newContent, {
+          title: '반투명 구문 주입 변경 사항',
+          description: '선택한 반투명 세트 변경 사항을 검토하고 적용 여부를 선택하세요.',
+        });
+
+        if (result && result.accepted) {
+          const finalContent = context.editor.getText() || newContent;
+          if (currentIniPath && typeof context.workspace?.writeTextFile === 'function') {
+            try {
+              await context.workspace.writeTextFile(currentIniPath, finalContent);
+            } catch (err) {
+              context.logger?.error('writeTextFile 실패:', err);
+            }
+          }
+          if (typeof context.workspace?.saveCurrentFile === 'function') {
+            try {
+              await context.workspace.saveCurrentFile();
+            } catch (_) {}
+          }
+          await reloadDocument(true);
+          context.logger?.info('[반투명 주입기] 변경 사항이 수락되어 INI에 반영되었습니다.');
+          context.ui.showToast('반투명 변경 사항이 INI에 반영되었습니다.', 'info');
+        } else {
+          context.logger?.info('[반투명 주입기] 사용자가 변경을 취소했습니다.');
+          context.ui.showToast('변경이 취소되고 원래 코드로 복구되었습니다.', 'warn');
+        }
+      } else {
+        await saveIniContent(newContent);
+        await reloadDocument(true);
+        context.ui.showToast('반투명 변경 사항이 저장되었습니다.', 'info');
+      }
+    } finally {
+      isApplying = false;
+    }
+  }
+
+  // UI 레이아웃 조립
+  container.innerHTML = '';
+  const root = document.createElement('div');
+  root.className = 'trp-root';
+
+  const toolbar = createToolbar({
+    context,
+    iniFiles,
+    currentIniPath,
+    onSelectFile: async newPath => {
+      currentIniPath = newPath || null;
+      await reloadDocument(false);
+    },
+    onRefresh: async () => {
+      iniFiles = await scanIniFiles(context);
+      if (currentIniPath && !iniFiles.some(f => f.path === currentIniPath)) {
+        currentIniPath = iniFiles.length > 0 ? iniFiles[0].path : null;
+      } else if (!currentIniPath && iniFiles.length > 0) {
+        currentIniPath = iniFiles[0].path;
+      }
+      toolbar.updateFileList(iniFiles, currentIniPath);
+      await reloadDocument(false);
+      context.ui.showToast('INI 문서를 새로고침했습니다.', 'info');
+    },
+    onApply: applyChanges,
+  });
+
+  const toolbarWrap = document.createElement('div');
+  toolbarWrap.className = 'trp-toolbar-wrap';
+  toolbarWrap.append(toolbar.element);
+
+  const setListPane = createSetListPane({
+    context,
+    state,
+    onSelectSet: id => {
+      state.selectedSetId = id;
+      renderAll();
+    },
+    onAddSet: createNewSet,
+    onDeleteSet: deleteSet,
+  });
+
+  const setEditorPane = createSetEditorPane({
+    context,
+    state,
+    onChange: ({ soft } = {}) => {
+      if (soft) {
+        setListPane.render();
+      } else {
+        renderAll();
+      }
+    },
+    onRefreshTextures: refreshTextures,
+  });
+
+  function renderAll() {
+    setListPane.render();
+    setEditorPane.render();
+  }
+
+  const splitView = context.ui.createSplitView({
+    direction: 'horizontal',
+    initialSize: 270,
+    minFirstSize: 200,
+    minSecondSize: 340,
+    resizable: true,
+    storageKey: 'transparency_injector_split_width',
+  });
+
+  splitView.firstPane.append(setListPane.element);
+  splitView.secondPane.append(setEditorPane.element);
+
+  const splitEl = toElement(splitView);
+  if (splitEl) {
+    splitEl.classList.add('trp-main-split');
+  }
+
+  root.append(toolbarWrap, splitEl);
+  container.append(root);
+
+  renderAll();
+
+  // 워크스페이스 이벤트 동기화
+  const unlisteners = [];
+
+  if (typeof context.workspace?.onDidChangeActiveFolder === 'function') {
+    const unlisten = context.workspace.onDidChangeActiveFolder(async folderPath => {
+      if (!folderPath) {
+        iniFiles = [];
+        currentIniPath = null;
+        toolbar.updateFileList([], '');
+        state.currentIniPath = null;
+        state.doc = parseIniForTransparency('');
+        state.textureFiles = [];
+        state.sets = [];
+        state.selectedSetId = null;
+        renderAll();
+        return;
+      }
+      iniFiles = await scanIniFiles(context);
+      currentIniPath = iniFiles.length > 0 ? iniFiles[0].path : null;
+      toolbar.updateFileList(iniFiles, currentIniPath);
+      await reloadDocument(true);
+    });
+    if (typeof unlisten === 'function') unlisteners.push(unlisten);
+  }
+
+  if (typeof context.workspace?.onDidSaveFile === 'function') {
+    const unlisten = context.workspace.onDidSaveFile(async ({ path }) => {
+      if (isApplying) return;
+      if (
+        currentIniPath &&
+        path &&
+        path.replace(/\\/g, '/').toLowerCase() === currentIniPath.replace(/\\/g, '/').toLowerCase()
+      ) {
+        await reloadDocument(true);
+      }
+    });
+    if (typeof unlisten === 'function') unlisteners.push(unlisten);
+  }
+
+  if (typeof context.workspace?.onDidClearMemory === 'function') {
+    const unlisten = context.workspace.onDidClearMemory(() => {
+      iniFiles = [];
+      currentIniPath = null;
+      toolbar.updateFileList([], '');
+      state.currentIniPath = null;
+      state.doc = parseIniForTransparency('');
+      state.textureFiles = [];
+      state.sets = [];
+      state.selectedSetId = null;
+      renderAll();
+    });
+    if (typeof unlisten === 'function') unlisteners.push(unlisten);
+  }
+
+  return () => {
+    for (const fn of unlisteners) {
+      try {
+        fn();
+      } catch (_) {}
+    }
+  };
+}
+
+let activeTabHandle = null;
+
+export function openTransparencyManagerTab(context) {
+  if (activeTabHandle) {
+    try {
+      activeTabHandle.focus();
+      return;
+    } catch (_) {
+      activeTabHandle = null;
+    }
+  }
+
+  activeTabHandle = context.ui.openTab({
+    id: 'transparency-injector-tab',
+    title: '반투명 주입기',
+    icon: '💎',
+    render: container => {
+      let cleanup = null;
+      renderTransparencyManagerTab(container, context).then(fn => {
+        cleanup = fn;
+      });
+      return () => {
+        if (typeof cleanup === 'function') cleanup();
+        activeTabHandle = null;
+      };
+    },
+  });
+}
