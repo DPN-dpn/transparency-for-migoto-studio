@@ -48,6 +48,60 @@ const MASK_CHANNEL_OPTIONS = [
   { value: '3', label: '3 — Alpha (A)' },
 ];
 
+const BLEND_OP_OPTIONS = [
+  'ADD',
+  'SUBTRACT',
+  'REV_SUBTRACT',
+  'MIN',
+  'MAX',
+].map(v => ({ value: v, label: v }));
+
+const BLEND_FACTOR_OPTIONS = [
+  'ZERO',
+  'ONE',
+  'SRC_COLOR',
+  'INV_SRC_COLOR',
+  'SRC_ALPHA',
+  'INV_SRC_ALPHA',
+  'DEST_ALPHA',
+  'INV_DEST_ALPHA',
+  'DEST_COLOR',
+  'INV_DEST_COLOR',
+  'SRC_ALPHA_SAT',
+  'BLEND_FACTOR',
+  'INV_BLEND_FACTOR',
+].map(v => ({ value: v, label: v }));
+
+const DEPTH_FUNC_OPTIONS = [
+  { value: '', label: '게임 기본값 유지' },
+  { value: 'greater_equal', label: 'greater_equal (Reverse-Z: SRMI·ZZMI 등)' },
+  { value: 'less_equal', label: 'less_equal (표준 Z)' },
+  { value: 'greater', label: 'greater' },
+  { value: 'less', label: 'less' },
+  { value: 'always', label: 'always' },
+  { value: 'never', label: 'never' },
+];
+
+function parseBlendTriplet(expr, fallback = ['ADD', 'BLEND_FACTOR', 'INV_BLEND_FACTOR']) {
+  const parts = String(expr || '')
+    .trim()
+    .toUpperCase()
+    .split(/\s+/)
+    .filter(Boolean);
+  return [
+    parts[0] || fallback[0],
+    parts[1] || fallback[1],
+    parts[2] || fallback[2],
+  ];
+}
+
+function withCurrentOption(baseOptions, currentVal) {
+  if (!currentVal || baseOptions.some(o => o.value === currentVal)) {
+    return baseOptions;
+  }
+  return [...baseOptions, { value: currentVal, label: currentVal }];
+}
+
 /**
  * 슬라이더(0.0 ~ 1.0) + 숫자 입력 조합 위젯
  */
@@ -249,94 +303,328 @@ export function createSetEditorPane({ context, state, onChange, onRefreshTexture
     optBox.append(optHeader);
 
     if (set.mode === 'custom_shader') {
-      // RGB 일괄 토글
-      const uniformCb = context.ui.createCheckbox({
-        label: 'RGB 불투명도 일괄 설정 (blend_factor[0..2] 동일)',
-        checked: Boolean(set.blendUniform),
-        onChange: checked => {
-          set.blendUniform = checked;
-          if (checked) {
-            set.blendG = set.blendR;
-            set.blendB = set.blendR;
-          }
-          render();
-          if (typeof onChange === 'function') onChange({ soft: true });
-        },
-      });
-      optBox.append(toElement(uniformCb));
+      // 기본 반투명 / 고급 반투명 전환 탭
+      const csSegBar = document.createElement('div');
+      csSegBar.className = 'trp-seg-bar';
 
-      if (set.blendUniform) {
-        optBox.append(
-          createOpacitySliderRow({
-            label: '불투명도 (RGB)',
-            value: set.blendR,
-            onChange: v => {
-              set.blendR = v;
-              set.blendG = v;
-              set.blendB = v;
-              refreshPreviewOnly();
-            },
-          })
-        );
-        optBox.append(
-          createOpacitySliderRow({
-            label: 'blend_factor[3]',
-            value: set.blendA,
-            onChange: v => {
-              set.blendA = v;
-              refreshPreviewOnly();
-            },
-          })
-        );
+      const btnBasic = document.createElement('button');
+      btnBasic.type = 'button';
+      btnBasic.className = 'trp-seg-btn' + (!set.isAdvanced ? ' active' : '');
+      btnBasic.textContent = '기본 반투명';
+      btnBasic.addEventListener('click', () => {
+        if (!set.isAdvanced) return;
+        set.isAdvanced = false;
+        render();
+        if (typeof onChange === 'function') onChange({ soft: true });
+      });
+
+      const btnAdv = document.createElement('button');
+      btnAdv.type = 'button';
+      btnAdv.className = 'trp-seg-btn' + (set.isAdvanced ? ' active' : '');
+      btnAdv.textContent = '고급 반투명';
+      btnAdv.addEventListener('click', () => {
+        if (set.isAdvanced) return;
+        set.isAdvanced = true;
+        render();
+        if (typeof onChange === 'function') onChange({ soft: true });
+      });
+
+      csSegBar.append(btnBasic, btnAdv);
+      optBox.append(csSegBar);
+
+      const renderBlendFactorControls = () => {
+        const uniformCb = context.ui.createCheckbox({
+          label: 'RGB 불투명도 일괄 설정 (blend_factor[0..2] 동일)',
+          checked: Boolean(set.blendUniform),
+          onChange: checked => {
+            set.blendUniform = checked;
+            if (checked) {
+              set.blendG = set.blendR;
+              set.blendB = set.blendR;
+            }
+            render();
+            if (typeof onChange === 'function') onChange({ soft: true });
+          },
+        });
+        optBox.append(toElement(uniformCb));
+
+        if (set.blendUniform) {
+          optBox.append(
+            createOpacitySliderRow({
+              label: '불투명도 (RGB)',
+              value: set.blendR,
+              onChange: v => {
+                set.blendR = v;
+                set.blendG = v;
+                set.blendB = v;
+                refreshPreviewOnly();
+              },
+            })
+          );
+        } else {
+          const grid4 = document.createElement('div');
+          grid4.className = 'trp-inline-grid-4';
+          const channels = [
+            { key: 'blendR', label: 'factor[0] (R)' },
+            { key: 'blendG', label: 'factor[1] (G)' },
+            { key: 'blendB', label: 'factor[2] (B)' },
+            { key: 'blendA', label: 'factor[3] (A)' },
+          ];
+          for (const ch of channels) {
+            const inp = context.ui.createNumberInput({
+              label: ch.label,
+              value: Number(set[ch.key] ?? 0.8),
+              min: 0,
+              max: 1,
+              step: 0.05,
+              precision: 3,
+              onChange: val => {
+                set[ch.key] = val;
+                refreshPreviewOnly();
+              },
+            });
+            grid4.append(toElement(inp));
+          }
+          optBox.append(grid4);
+        }
+      };
+
+      if (!set.isAdvanced) {
+        // ---- 기본 반투명 ----
+        renderBlendFactorControls();
       } else {
-        const grid4 = document.createElement('div');
-        grid4.className = 'trp-inline-grid-4';
-        const channels = [
-          { key: 'blendR', label: 'factor[0] (R)' },
-          { key: 'blendG', label: 'factor[1] (G)' },
-          { key: 'blendB', label: 'factor[2] (B)' },
-          { key: 'blendA', label: 'factor[3] (A)' },
-        ];
-        for (const ch of channels) {
-          const inp = context.ui.createNumberInput({
-            label: ch.label,
-            value: Number(set[ch.key] ?? 0.8),
-            min: 0,
-            max: 1,
-            step: 0.05,
-            precision: 3,
+        // ---- 고급 반투명 ----
+        // 1) 블렌드 모드 (blend / blend[0]) 키워드 3분할 선택
+        const [bOp, bSrc, bDst] = parseBlendTriplet(set.blendMode, [
+          'ADD',
+          'BLEND_FACTOR',
+          'INV_BLEND_FACTOR',
+        ]);
+        const blendCard = document.createElement('div');
+        blendCard.className = 'trp-sub-card';
+        blendCard.innerHTML = `<div class="trp-sub-card-title">블렌드 모드 (blend${set.alphaMode ? '[0]' : ''})</div>`;
+
+        const blendGrid = document.createElement('div');
+        blendGrid.className = 'trp-blend-grid-3';
+
+        const updateBlendTriplet = (nextOp, nextSrc, nextDst) => {
+          const prevUsesBf =
+            /BLEND_FACTOR/i.test(set.blendMode || '') ||
+            /BLEND_FACTOR/i.test(set.alphaMode || '');
+          set.blendMode = `${nextOp} ${nextSrc} ${nextDst}`;
+          const nextUsesBf =
+            /BLEND_FACTOR/i.test(set.blendMode) ||
+            /BLEND_FACTOR/i.test(set.alphaMode || '');
+          if (prevUsesBf !== nextUsesBf) {
+            render();
+            if (typeof onChange === 'function') onChange({ soft: true });
+          } else {
+            refreshPreviewOnly();
+          }
+        };
+
+        const bOpSel = context.ui.createSelect({
+          label: '연산 (Op)',
+          options: withCurrentOption(BLEND_OP_OPTIONS, bOp),
+          value: bOp,
+          onChange: v => updateBlendTriplet(v, parseBlendTriplet(set.blendMode)[1], parseBlendTriplet(set.blendMode)[2]),
+        });
+        const bSrcSel = context.ui.createSelect({
+          label: '소스 (Src)',
+          options: withCurrentOption(BLEND_FACTOR_OPTIONS, bSrc),
+          value: bSrc,
+          onChange: v => updateBlendTriplet(parseBlendTriplet(set.blendMode)[0], v, parseBlendTriplet(set.blendMode)[2]),
+        });
+        const bDstSel = context.ui.createSelect({
+          label: '대상 (Dest)',
+          options: withCurrentOption(BLEND_FACTOR_OPTIONS, bDst),
+          value: bDst,
+          onChange: v => updateBlendTriplet(parseBlendTriplet(set.blendMode)[0], parseBlendTriplet(set.blendMode)[1], v),
+        });
+
+        blendGrid.append(toElement(bOpSel), toElement(bSrcSel), toElement(bDstSel));
+        blendCard.append(blendGrid);
+        optBox.append(blendCard);
+
+        // 2) 알파 채널 블렌드 (alpha[0]) 키워드 3분할 선택
+        const alphaCard = document.createElement('div');
+        alphaCard.className = 'trp-sub-card';
+
+        const useAlphaCb = context.ui.createCheckbox({
+          label: '알파 채널 블렌드 (alpha[0]) 지정',
+          checked: Boolean(set.alphaMode),
+          onChange: checked => {
+            set.alphaMode = checked ? 'ADD ONE INV_SRC_ALPHA' : '';
+            render();
+            if (typeof onChange === 'function') onChange({ soft: true });
+          },
+        });
+        alphaCard.append(toElement(useAlphaCb));
+
+        if (set.alphaMode) {
+          const [aOp, aSrc, aDst] = parseBlendTriplet(set.alphaMode, [
+            'ADD',
+            'ONE',
+            'INV_SRC_ALPHA',
+          ]);
+          const alphaGrid = document.createElement('div');
+          alphaGrid.className = 'trp-blend-grid-3';
+
+          const updateAlphaTriplet = (nextOp, nextSrc, nextDst) => {
+            const prevUsesBf =
+              /BLEND_FACTOR/i.test(set.blendMode || '') ||
+              /BLEND_FACTOR/i.test(set.alphaMode || '');
+            set.alphaMode = `${nextOp} ${nextSrc} ${nextDst}`;
+            const nextUsesBf =
+              /BLEND_FACTOR/i.test(set.blendMode || '') ||
+              /BLEND_FACTOR/i.test(set.alphaMode);
+            if (prevUsesBf !== nextUsesBf) {
+              render();
+              if (typeof onChange === 'function') onChange({ soft: true });
+            } else {
+              refreshPreviewOnly();
+            }
+          };
+
+          const aOpSel = context.ui.createSelect({
+            label: '연산 (Op)',
+            options: withCurrentOption(BLEND_OP_OPTIONS, aOp),
+            value: aOp,
+            onChange: v =>
+              updateAlphaTriplet(
+                v,
+                parseBlendTriplet(set.alphaMode, ['ADD', 'ONE', 'INV_SRC_ALPHA'])[1],
+                parseBlendTriplet(set.alphaMode, ['ADD', 'ONE', 'INV_SRC_ALPHA'])[2]
+              ),
+          });
+          const aSrcSel = context.ui.createSelect({
+            label: '소스 (Src)',
+            options: withCurrentOption(BLEND_FACTOR_OPTIONS, aSrc),
+            value: aSrc,
+            onChange: v =>
+              updateAlphaTriplet(
+                parseBlendTriplet(set.alphaMode, ['ADD', 'ONE', 'INV_SRC_ALPHA'])[0],
+                v,
+                parseBlendTriplet(set.alphaMode, ['ADD', 'ONE', 'INV_SRC_ALPHA'])[2]
+              ),
+          });
+          const aDstSel = context.ui.createSelect({
+            label: '대상 (Dest)',
+            options: withCurrentOption(BLEND_FACTOR_OPTIONS, aDst),
+            value: aDst,
+            onChange: v =>
+              updateAlphaTriplet(
+                parseBlendTriplet(set.alphaMode, ['ADD', 'ONE', 'INV_SRC_ALPHA'])[0],
+                parseBlendTriplet(set.alphaMode, ['ADD', 'ONE', 'INV_SRC_ALPHA'])[1],
+                v
+              ),
+          });
+
+          alphaGrid.append(toElement(aOpSel), toElement(aSrcSel), toElement(aDstSel));
+          alphaCard.append(alphaGrid);
+        }
+        optBox.append(alphaCard);
+
+        // 3) blend_factor 컨트롤 (BLEND_FACTOR 키워드가 포함된 경우에만 표시)
+        const usesBlendFactor =
+          /BLEND_FACTOR/i.test(set.blendMode || '') ||
+          /BLEND_FACTOR/i.test(set.alphaMode || '');
+        if (usesBlendFactor) {
+          renderBlendFactorControls();
+        } else {
+          const noBfHint = document.createElement('div');
+          noBfHint.className = 'trp-notice info';
+          noBfHint.innerHTML =
+            '<span>ℹ️</span><span>현재 블렌드 조합에 <code>BLEND_FACTOR</code>가 포함되어 있지 않아 <code>blend_factor</code> 구문이 생략됩니다.</span>';
+          optBox.append(noBfHint);
+        }
+
+        // 4) 렌더 스테이트 옵션
+        const advCheckGrid = document.createElement('div');
+        advCheckGrid.className = 'trp-inline-grid-2';
+
+        const cullCb = context.ui.createCheckbox({
+          label: '양면 렌더링 (cull = none)',
+          checked: Boolean(set.cullNone),
+          onChange: checked => {
+            set.cullNone = checked;
+            refreshPreviewOnly();
+          },
+        });
+        const depthCb = context.ui.createCheckbox({
+          label: '깊이 쓰기 끄기 (depth_write_mask = zero)',
+          checked: Boolean(set.depthWriteZero),
+          onChange: checked => {
+            set.depthWriteZero = checked;
+            render();
+            if (typeof onChange === 'function') onChange({ soft: true });
+          },
+        });
+        const atcCb = context.ui.createCheckbox({
+          label: '디더링 끄기 (alpha_to_coverage = false)',
+          checked: Boolean(set.alphaToCoverageFalse),
+          onChange: checked => {
+            set.alphaToCoverageFalse = checked;
+            refreshPreviewOnly();
+          },
+        });
+        const stencilCb = context.ui.createCheckbox({
+          label: '스텐실 끄기 (stencil_enable = false)',
+          checked: Boolean(set.stencilDisable),
+          onChange: checked => {
+            set.stencilDisable = checked;
+            refreshPreviewOnly();
+          },
+        });
+        advCheckGrid.append(
+          toElement(cullCb),
+          toElement(depthCb),
+          toElement(atcCb),
+          toElement(stencilCb)
+        );
+        optBox.append(advCheckGrid);
+
+        if (set.depthWriteZero) {
+          const curDepthFunc = set.depthFunc || '';
+          const dfOptions = withCurrentOption(DEPTH_FUNC_OPTIONS, curDepthFunc);
+          const dfSelect = context.ui.createSelect({
+            label: '깊이 비교 함수 (depth_func)',
+            options: dfOptions,
+            value: curDepthFunc,
             onChange: val => {
-              set[ch.key] = val;
+              set.depthFunc = val;
               refreshPreviewOnly();
             },
           });
-          grid4.append(toElement(inp));
+          optBox.append(toElement(dfSelect));
         }
-        optBox.append(grid4);
+
+        // 5) 커스텀 픽셀 셰이더 (.hlsl) 선택 (모드 폴더 자동 스캔)
+        const hlslFiles = state.hlslFiles || [];
+        const hlslOptions = [
+          { value: '', label: '(사용 안 함 — 게임 기본 픽셀 셰이더 유지)' },
+          ...hlslFiles.map(f => ({
+            value: f.relativePath,
+            label: f.relativePath,
+          })),
+        ];
+        if (set.psFile && !hlslOptions.some(o => o.value === set.psFile)) {
+          hlslOptions.push({ value: set.psFile, label: set.psFile });
+        }
+
+        const hlslSelect = context.ui.createSelect({
+          label: '커스텀 픽셀 셰이더 (ps = *.hlsl)',
+          options: hlslOptions,
+          value: set.psFile || '',
+          onChange: val => {
+            set.psFile = val;
+            render();
+            if (typeof onChange === 'function') onChange({ soft: true });
+          },
+        });
+        optBox.append(toElement(hlslSelect));
       }
 
-      const prefixInput = context.ui.createInput({
-        label: 'CustomShader 섹션 접두사',
-        placeholder: 'CustomShaderTransparency',
-        value: set.shaderPrefix || 'CustomShaderTransparency',
-        onInput: val => {
-          set.shaderPrefix = val;
-          refreshPreviewOnly();
-        },
-      });
-      optBox.append(toElement(prefixInput));
-
-      const extraChecks = document.createElement('div');
-      extraChecks.className = 'trp-inline-grid-2';
-
-      const skipCb = context.ui.createCheckbox({
-        label: 'handling = skip 포함',
-        checked: Boolean(set.handlingSkip),
-        onChange: checked => {
-          set.handlingSkip = checked;
-          refreshPreviewOnly();
-        },
-      });
       const commentCb = context.ui.createCheckbox({
         label: '원본 ; drawindexed 주석 보존',
         checked: Boolean(set.keepDrawComment),
@@ -345,8 +633,7 @@ export function createSetEditorPane({ context, state, onChange, onRefreshTexture
           refreshPreviewOnly();
         },
       });
-      extraChecks.append(toElement(skipCb), toElement(commentCb));
-      optBox.append(extraChecks);
+      optBox.append(toElement(commentCb));
     } else if (set.mode === 'ttl_alpha') {
       optBox.append(
         createOpacitySliderRow({

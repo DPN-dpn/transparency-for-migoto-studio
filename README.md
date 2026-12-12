@@ -10,7 +10,9 @@ Migoto Studio용 **반투명 주입기 (Transparency Injector)** 플러그인입
 - **기존 반투명 구문 자동 감지**: 이미 `CustomShader` 또는 `TTL` 반투명이 적용된 INI를 열면 기존 주입 블록을 자동으로 인식해 세트로 불러옵니다. 세트를 삭제하거나 항목을 해제하면 원래 `drawindexed` 구문으로 깔끔하게 원복됩니다.
 - **섹션별 `drawindexed` 탐지**: 각 섹션의 주석, `drawindexed` 값, 조건문(`if / elif / else / endif`) 컨텍스트를 자동으로 탐지해 검색·필터링하며 선택할 수 있습니다.
 - **3가지 반투명 방식 지원**:
-  1. **CustomShader (`blend_factor`) [범용]**: 모든 3DMigoto/XXMI 게임 호환. 선택한 `drawindexed`마다 개별 `[CustomShader...01]` 섹션을 생성하고 `blend_factor`, `handling = skip` 등을 설정합니다.
+  1. **CustomShader [범용] (기본 반투명 / 고급 반투명)**: 모든 3DMigoto/XXMI 게임 호환. 선택한 `drawindexed`마다 개별 `[CustomShader...01]` 섹션을 생성합니다.
+     - **기본 반투명**: `blend = ADD BLEND_FACTOR INV_BLEND_FACTOR` + 불투명도(`blend_factor`)만 간단하게 설정.
+     - **고급 반투명**: `blend`/`alpha[0]`의 D3D11 키워드(`Op` / `Src` / `Dest`) 직접 조합, `cull = none`, `depth_write_mask = zero`, `depth_func`, `alpha_to_coverage = false`, `stencil_enable = false` 및 모드 폴더 내 커스텀 픽셀 셰이더(`ps = *.hlsl`) 선택 지원.
   2. **TTL 단일 투명도 [ZZMI 전용]**: `$\TTL\alpha`, `$\TTL\_1`, `$\TTL\_2`, `run = CommandList\TTL\Draw` 구문을 생성합니다.
   3. **TTL 텍스처 마스크 [ZZMI 전용]**: INI의 기존 `[Resource...]` 선택 또는 모드 폴더의 텍스처 파일(`.dds`, `.png` 등) 선택(자동으로 `[Resource...]` 섹션 생성)과 `mask_channel`, `mask_invert`, `$\TTL\alpha`를 설정합니다.
 - **메모리 편집 & 인라인 코드 비교 적용**: 모든 편집은 메모리에서만 진행되며, **적용** 버튼 클릭 시 Migoto Studio의 인라인 Diff 비교(`proposeChanges`)로 변경 내용을 직접 검토하고 수락/취소할 수 있습니다.

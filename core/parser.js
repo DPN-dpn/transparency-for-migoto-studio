@@ -39,9 +39,16 @@ function isTtlPropertyLine(trimmed) {
 function parseTransparencyCustomShader(sec, lines) {
   if (!/^CustomShader/i.test(sec.name)) return null;
 
-  let hasBlendFactor = false;
+  let blendMode = '';
+  let alphaMode = '';
+  let psFile = '';
   const blendFactors = [0.8, 0.8, 0.8, 1.0];
   let handlingSkip = false;
+  let cullNone = false;
+  let depthWriteZero = false;
+  let depthFunc = '';
+  let alphaToCoverageFalse = false;
+  let stencilDisable = false;
   let drawIndexedValue = null;
   let drawComment = '';
 
@@ -53,8 +60,21 @@ function parseTransparencyCustomShader(sec, lines) {
       continue;
     }
 
-    if (/^blend\s*=/i.test(trimmed) && /BLEND_FACTOR/i.test(trimmed)) {
-      hasBlendFactor = true;
+    const blendMatch = trimmed.match(/^blend(?:\[\d+\])?\s*=\s*(.+?)(?:\s*[;#].*)?$/i);
+    if (blendMatch) {
+      blendMode = blendMatch[1].trim().replace(/\s+/g, ' ').toUpperCase();
+      continue;
+    }
+
+    const alphaMatch = trimmed.match(/^alpha(?:\[\d+\])?\s*=\s*(.+?)(?:\s*[;#].*)?$/i);
+    if (alphaMatch) {
+      alphaMode = alphaMatch[1].trim().replace(/\s+/g, ' ').toUpperCase();
+      continue;
+    }
+
+    const psMatch = trimmed.match(/^ps\s*=\s*(.+?)(?:\s*[;#].*)?$/i);
+    if (psMatch) {
+      psFile = psMatch[1].trim();
       continue;
     }
 
@@ -73,6 +93,32 @@ function parseTransparencyCustomShader(sec, lines) {
       continue;
     }
 
+    if (/^cull\s*=\s*none\b/i.test(trimmed)) {
+      cullNone = true;
+      continue;
+    }
+
+    if (/^depth_write_mask\s*=\s*zero\b/i.test(trimmed)) {
+      depthWriteZero = true;
+      continue;
+    }
+
+    const dfMatch = trimmed.match(/^depth_func\s*=\s*([^\s;#]+)/i);
+    if (dfMatch) {
+      depthFunc = dfMatch[1].trim().toLowerCase();
+      continue;
+    }
+
+    if (/^alpha_to_coverage\s*=\s*false\b/i.test(trimmed)) {
+      alphaToCoverageFalse = true;
+      continue;
+    }
+
+    if (/^stencil_enable\s*=\s*false\b/i.test(trimmed)) {
+      stencilDisable = true;
+      continue;
+    }
+
     const drawMatch = trimmed.match(/^drawindexed\s*=\s*(.+?)(?:\s*[;#].*)?$/i);
     if (drawMatch) {
       drawIndexedValue = drawMatch[1].trim();
@@ -86,14 +132,22 @@ function parseTransparencyCustomShader(sec, lines) {
     }
   }
 
-  if (!hasBlendFactor || !drawIndexedValue) return null;
+  if (!blendMode || !drawIndexedValue) return null;
 
   return {
     sectionName: sec.name,
     startLine: sec.startLine,
     endLine: sec.endLine,
+    blendMode,
+    alphaMode,
+    psFile,
     blendFactors,
     handlingSkip,
+    cullNone,
+    depthWriteZero,
+    depthFunc,
+    alphaToCoverageFalse,
+    stencilDisable,
     drawIndexedValue,
     drawComment,
   };
@@ -431,8 +485,16 @@ export function parseIniForTransparency(rawText) {
             existingTransparency: {
               mode: 'custom_shader',
               shaderSectionName: csInfo.sectionName,
+              blendMode: csInfo.blendMode,
+              alphaMode: csInfo.alphaMode,
+              psFile: csInfo.psFile,
               blendFactors: [...csInfo.blendFactors],
               handlingSkip: csInfo.handlingSkip,
+              cullNone: csInfo.cullNone,
+              depthWriteZero: csInfo.depthWriteZero,
+              depthFunc: csInfo.depthFunc,
+              alphaToCoverageFalse: csInfo.alphaToCoverageFalse,
+              stencilDisable: csInfo.stencilDisable,
               hadDrawComment: Boolean(commentedDraw),
             },
           };
@@ -506,7 +568,19 @@ function buildDetectedSets(allDrawItems) {
     let key = '';
     if (ext.mode === 'custom_shader') {
       const bfKey = ext.blendFactors.map(v => formatNumber(v)).join(',');
-      key = `cs|${bfKey}|${ext.handlingSkip ? 1 : 0}`;
+      key = [
+        'cs',
+        ext.blendMode || 'ADD BLEND_FACTOR INV_BLEND_FACTOR',
+        ext.alphaMode || '',
+        (ext.psFile || '').toLowerCase(),
+        bfKey,
+        ext.handlingSkip ? 1 : 0,
+        ext.cullNone ? 1 : 0,
+        ext.depthWriteZero ? 1 : 0,
+        ext.depthFunc || '',
+        ext.alphaToCoverageFalse ? 1 : 0,
+        ext.stencilDisable ? 1 : 0,
+      ].join('|');
     } else if (ext.mode === 'ttl_alpha') {
       key = `ttl_a|${formatNumber(ext.alpha)}`;
     } else if (ext.mode === 'ttl_texture') {
@@ -535,19 +609,38 @@ function buildDetectedSets(allDrawItems) {
         ? `CustomShader (${formatNumber(r)})`
         : `CustomShader (${formatNumber(r)}, ${formatNumber(g)}, ${formatNumber(b)})`;
 
+      const isAdvanced = Boolean(
+        (ext.blendMode && ext.blendMode !== 'ADD BLEND_FACTOR INV_BLEND_FACTOR') ||
+          ext.alphaMode ||
+          ext.psFile ||
+          ext.cullNone ||
+          ext.depthWriteZero ||
+          ext.alphaToCoverageFalse ||
+          ext.stencilDisable
+      );
+
       detectedSets.push({
         id: generateId(`det_${idx++}`),
         name: label,
         isDetected: true,
         mode: 'custom_shader',
+        isAdvanced,
         selectedDrawIds,
         shaderPrefix: prefix,
+        blendMode: ext.blendMode || 'ADD BLEND_FACTOR INV_BLEND_FACTOR',
+        alphaMode: ext.alphaMode || '',
+        psFile: ext.psFile || '',
         blendUniform: isUniform,
         blendR: r,
         blendG: g,
         blendB: b,
         blendA: a,
         handlingSkip: ext.handlingSkip,
+        cullNone: Boolean(ext.cullNone),
+        depthWriteZero: Boolean(ext.depthWriteZero),
+        depthFunc: ext.depthFunc || '',
+        alphaToCoverageFalse: Boolean(ext.alphaToCoverageFalse),
+        stencilDisable: Boolean(ext.stencilDisable),
         keepDrawComment: items.some(it => it.existingTransparency.hadDrawComment),
         ttlAlpha: 0.8,
         keepTtlDrawComment: true,
@@ -563,14 +656,23 @@ function buildDetectedSets(allDrawItems) {
         name: `TTL 단일 투명도 (${formatNumber(ext.alpha)})`,
         isDetected: true,
         mode: 'ttl_alpha',
+        isAdvanced: false,
         selectedDrawIds,
         shaderPrefix: 'CustomShaderTransparency',
+        blendMode: 'ADD BLEND_FACTOR INV_BLEND_FACTOR',
+        alphaMode: '',
+        psFile: '',
         blendUniform: true,
         blendR: 0.8,
         blendG: 0.8,
         blendB: 0.8,
         blendA: 1.0,
         handlingSkip: true,
+        cullNone: false,
+        depthWriteZero: false,
+        depthFunc: '',
+        alphaToCoverageFalse: false,
+        stencilDisable: false,
         keepDrawComment: true,
         ttlAlpha: ext.alpha,
         keepTtlDrawComment: items.some(it => it.existingTransparency.hadDrawComment),
@@ -586,14 +688,23 @@ function buildDetectedSets(allDrawItems) {
         name: `TTL 텍스처 (${ext.textureResource})`,
         isDetected: true,
         mode: 'ttl_texture',
+        isAdvanced: false,
         selectedDrawIds,
         shaderPrefix: 'CustomShaderTransparency',
+        blendMode: 'ADD BLEND_FACTOR INV_BLEND_FACTOR',
+        alphaMode: '',
+        psFile: '',
         blendUniform: true,
         blendR: 0.8,
         blendG: 0.8,
         blendB: 0.8,
         blendA: 1.0,
         handlingSkip: true,
+        cullNone: false,
+        depthWriteZero: false,
+        depthFunc: '',
+        alphaToCoverageFalse: false,
+        stencilDisable: false,
         keepDrawComment: true,
         ttlAlpha: ext.alpha,
         keepTtlDrawComment: items.some(it => it.existingTransparency.hadDrawComment),

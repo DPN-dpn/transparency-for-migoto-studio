@@ -543,3 +543,32 @@
   border-radius: 5px;
   background: rgba(255, 255, 255, 0.04);
 }
+
+/* 3열 키워드 조합 그리드 (Op / Src / Dest) */
+.trp-blend-grid-3 {
+  display: grid;
+  grid-template-columns: 0.9fr 1.1fr 1.1fr;
+  gap: 6px;
+}
+
+@media (max-width: 680px) {
+  .trp-blend-grid-3 {
+    grid-template-columns: 1fr;
+  }
+}
+
+.trp-sub-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  background: rgba(0, 0, 0, 0.14);
+}
+
+.trp-sub-card-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg, #e4e4e7);
+}

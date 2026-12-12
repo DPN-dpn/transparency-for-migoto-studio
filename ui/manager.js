@@ -11,6 +11,7 @@ import {
   toElement,
   scanIniFiles,
   scanTextureFiles,
+  scanHlslFiles,
   generateId,
 } from '../core/utils.js';
 import { parseIniForTransparency } from '../core/parser.js';
@@ -31,7 +32,26 @@ export async function renderTransparencyManagerTab(container, context) {
   let currentIniPath = iniFiles.length > 0 ? iniFiles[0].path : null;
   let isApplying = false;
 
+  function isSamePath(a, b) {
+    if (!a || !b) return false;
+    return a.replace(/\\/g, '/').toLowerCase() === b.replace(/\\/g, '/').toLowerCase();
+  }
+
   async function loadIniContent() {
+    // 현재 에디터에 열려 있는 파일과 동일하면 메모리상 최신 텍스트(미저장 변경 포함)를 우선 사용
+    const activeFile = context.workspace?.getCurrentFile?.();
+    if (
+      activeFile?.path &&
+      currentIniPath &&
+      isSamePath(activeFile.path, currentIniPath) &&
+      typeof context.editor?.getText === 'function'
+    ) {
+      const editorText = context.editor.getText();
+      if (typeof editorText === 'string' && editorText.length > 0) {
+        return editorText;
+      }
+    }
+
     if (currentIniPath && typeof context.workspace?.readTextFile === 'function') {
       try {
         return await context.workspace.readTextFile(currentIniPath);
@@ -42,14 +62,7 @@ export async function renderTransparencyManagerTab(container, context) {
     return typeof context.editor?.getText === 'function' ? context.editor.getText() : '';
   }
 
-  async function saveIniContent(newContent) {
-    if (currentIniPath && typeof context.workspace?.writeTextFile === 'function') {
-      try {
-        await context.workspace.writeTextFile(currentIniPath, newContent);
-      } catch (err) {
-        context.logger?.warn('writeTextFile 실패:', err);
-      }
-    }
+  function applyContentToEditorMemory(newContent) {
     if (typeof context.editor?.setText === 'function') {
       context.editor.setText(newContent);
     }
@@ -61,11 +74,15 @@ export async function renderTransparencyManagerTab(container, context) {
   const initialTextures = hasInitialFolder
     ? await scanTextureFiles(context, currentIniPath)
     : [];
+  const initialHlslFiles = hasInitialFolder
+    ? await scanHlslFiles(context, currentIniPath)
+    : [];
 
   const state = {
     currentIniPath,
     doc: initialDoc,
     textureFiles: initialTextures,
+    hlslFiles: initialHlslFiles,
     sets: cloneSets(initialDoc.detectedSets),
     selectedSetId: initialDoc.detectedSets.length > 0 ? initialDoc.detectedSets[0].id : null,
   };
@@ -80,14 +97,23 @@ export async function renderTransparencyManagerTab(container, context) {
       name: `반투명 세트 #${idx}`,
       isDetected: false,
       mode: 'custom_shader',
+      isAdvanced: false,
       selectedDrawIds: [],
       shaderPrefix: 'CustomShaderTransparency',
+      blendMode: 'ADD BLEND_FACTOR INV_BLEND_FACTOR',
+      alphaMode: '',
+      psFile: '',
       blendUniform: true,
       blendR: 0.8,
       blendG: 0.8,
       blendB: 0.8,
       blendA: 1.0,
       handlingSkip: true,
+      cullNone: false,
+      depthWriteZero: false,
+      depthFunc: '',
+      alphaToCoverageFalse: false,
+      stencilDisable: false,
       keepDrawComment: true,
       ttlAlpha: 0.8,
       keepTtlDrawComment: true,
@@ -121,10 +147,14 @@ export async function renderTransparencyManagerTab(container, context) {
     state.textureFiles = hasFolder ? await scanTextureFiles(context, currentIniPath) : [];
   }
 
-  async function reloadDocument(silent = false) {
-    const raw = await loadIniContent();
+  async function refreshHlslFiles() {
+    const hasFolder = Boolean(context.workspace?.getCurrentFolder?.());
+    state.hlslFiles = hasFolder ? await scanHlslFiles(context, currentIniPath) : [];
+  }
+
+  async function reloadFromText(raw, silent = false) {
     const doc = parseIniForTransparency(raw);
-    await refreshTextures();
+    await Promise.all([refreshTextures(), refreshHlslFiles()]);
     state.currentIniPath = currentIniPath;
     state.doc = doc;
     state.sets = cloneSets(doc.detectedSets);
@@ -133,6 +163,11 @@ export async function renderTransparencyManagerTab(container, context) {
     if (!silent && doc.detectedSets.length > 0) {
       context.logger?.info(`기존 반투명 세트 ${doc.detectedSets.length}개 자동 감지됨.`);
     }
+  }
+
+  async function reloadDocument(silent = false) {
+    const raw = await loadIniContent();
+    await reloadFromText(raw, silent);
   }
 
   async function applyChanges() {
@@ -182,29 +217,17 @@ export async function renderTransparencyManagerTab(container, context) {
 
         if (result && result.accepted) {
           const finalContent = context.editor.getText() || newContent;
-          if (currentIniPath && typeof context.workspace?.writeTextFile === 'function') {
-            try {
-              await context.workspace.writeTextFile(currentIniPath, finalContent);
-            } catch (err) {
-              context.logger?.error('writeTextFile 실패:', err);
-            }
-          }
-          if (typeof context.workspace?.saveCurrentFile === 'function') {
-            try {
-              await context.workspace.saveCurrentFile();
-            } catch (_) {}
-          }
-          await reloadDocument(true);
-          context.logger?.info('[반투명 주입기] 변경 사항이 수락되어 INI에 반영되었습니다.');
-          context.ui.showToast('반투명 변경 사항이 INI에 반영되었습니다.', 'info');
+          await reloadFromText(finalContent, true);
+          context.logger?.info('[반투명 주입기] 변경 사항이 에디터 메모리에 반영되었습니다 (미저장 상태).');
+          context.ui.showToast('변경 사항이 에디터에 반영되었습니다. (Ctrl+S로 저장)', 'info');
         } else {
           context.logger?.info('[반투명 주입기] 사용자가 변경을 취소했습니다.');
           context.ui.showToast('변경이 취소되고 원래 코드로 복구되었습니다.', 'warn');
         }
       } else {
-        await saveIniContent(newContent);
-        await reloadDocument(true);
-        context.ui.showToast('반투명 변경 사항이 저장되었습니다.', 'info');
+        applyContentToEditorMemory(newContent);
+        await reloadFromText(newContent, true);
+        context.ui.showToast('변경 사항이 에디터에 반영되었습니다. (Ctrl+S로 저장)', 'info');
       }
     } finally {
       isApplying = false;
@@ -305,6 +328,7 @@ export async function renderTransparencyManagerTab(container, context) {
         state.currentIniPath = null;
         state.doc = parseIniForTransparency('');
         state.textureFiles = [];
+        state.hlslFiles = [];
         state.sets = [];
         state.selectedSetId = null;
         renderAll();
@@ -340,6 +364,7 @@ export async function renderTransparencyManagerTab(container, context) {
       state.currentIniPath = null;
       state.doc = parseIniForTransparency('');
       state.textureFiles = [];
+      state.hlslFiles = [];
       state.sets = [];
       state.selectedSetId = null;
       renderAll();

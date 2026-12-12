@@ -7,14 +7,26 @@ import { validateSet } from '../core/generator.js';
 
 function getModeSummary(set) {
   if (set.mode === 'custom_shader') {
-    const val = set.blendUniform
-      ? `alpha ${formatNumber(set.blendR)}`
-      : `RGB(${formatNumber(set.blendR)}, ${formatNumber(set.blendG)}, ${formatNumber(set.blendB)})`;
+    if (!set.isAdvanced) {
+      const val = set.blendUniform
+        ? `alpha ${formatNumber(set.blendR)}`
+        : `RGB(${formatNumber(set.blendR)}, ${formatNumber(set.blendG)}, ${formatNumber(set.blendB)})`;
+      return {
+        badge: '기본 반투명',
+        badgeClass: 'accent',
+        isZzmi: false,
+        sub: `blend_factor · ${val}`,
+      };
+    }
+    const blend = (set.blendMode || 'ADD BLEND_FACTOR INV_BLEND_FACTOR').toUpperCase();
+    const extras = [];
+    if (set.psFile) extras.push(set.psFile);
+    if (set.cullNone) extras.push('양면');
     return {
-      badge: 'CustomShader',
+      badge: '고급 반투명',
       badgeClass: 'accent',
       isZzmi: false,
-      sub: `blend_factor · ${val}`,
+      sub: `${blend}${extras.length ? ` · ${extras.join(', ')}` : ''}`,
     };
   }
   if (set.mode === 'ttl_alpha') {

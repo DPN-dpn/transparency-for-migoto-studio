@@ -67,6 +67,7 @@ export async function scanIniFiles(context) {
 }
 
 const TEXTURE_EXTENSIONS = /\.(dds|png|tga|jpg|jpeg|bmp)$/i;
+const HLSL_EXTENSIONS = /\.hlsl$/i;
 
 /**
  * 두 절대 경로 사이에서 fromFilePath의 디렉터리 기준 상대 경로 계산 (INI filename 용)
@@ -162,6 +163,60 @@ export async function scanTextureFiles(context, currentIniPath) {
       walk(entries);
     } catch (err) {
       context.logger?.warn('readDirectory 텍스처 스캔 실패:', err);
+    }
+  }
+
+  results.sort((a, b) => a.relativePath.localeCompare(b.relativePath));
+  return results;
+}
+
+/**
+ * 워크스페이스(모드 폴더) 내 HLSL 셰이더 파일(.hlsl) 스캔
+ */
+export async function scanHlslFiles(context, currentIniPath) {
+  const results = [];
+  const seen = new Set();
+
+  const addFile = filePath => {
+    if (!filePath || !HLSL_EXTENSIONS.test(filePath)) return;
+    const norm = filePath.replace(/\\/g, '/').toLowerCase();
+    if (seen.has(norm)) return;
+    seen.add(norm);
+
+    const relPath = computeRelativePath(currentIniPath, filePath);
+    const fileName = filePath.replace(/\\/g, '/').split('/').pop() || filePath;
+    results.push({
+      path: filePath,
+      relativePath: relPath,
+      name: fileName,
+    });
+  };
+
+  const folder = context.workspace?.getCurrentFolder?.();
+  if (folder && typeof context.workspace?.findFiles === 'function') {
+    try {
+      const found = await context.workspace.findFiles('**/*.hlsl');
+      if (Array.isArray(found)) {
+        for (const f of found) addFile(f);
+      }
+    } catch (err) {
+      context.logger?.debug?.('findFiles(**/*.hlsl) 실패:', err);
+    }
+  } else if (folder && typeof context.workspace?.readDirectory === 'function') {
+    try {
+      const walk = entries => {
+        for (const entry of entries || []) {
+          if (entry.isDir || entry.isDirectory) {
+            walk(entry.children);
+          } else if (entry.path) {
+            addFile(entry.path);
+          }
+        }
+      };
+      const entries = await context.workspace.readDirectory(folder);
+      walk(entries);
+    } catch (err) {
+      context.logger?.warn('readDirectory HLSL 스캔 실패:', err);
     }
   }
 

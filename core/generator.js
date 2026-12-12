@@ -90,22 +90,62 @@ export function validateSet(set, doc = null) {
  * CustomShader 섹션 본문 라인 생성
  */
 function buildCustomShaderSectionLines(shaderName, set, drawItem) {
-  const r = formatNumber(set.blendR, 0.8);
-  const g = formatNumber(set.blendUniform ? set.blendR : set.blendG, 0.8);
-  const b = formatNumber(set.blendUniform ? set.blendR : set.blendB, 0.8);
-  const a = formatNumber(set.blendA, 1.0);
+  const isAdvanced = Boolean(set.isAdvanced);
+  const blendMode = isAdvanced
+    ? (set.blendMode || 'ADD BLEND_FACTOR INV_BLEND_FACTOR').trim()
+    : 'ADD BLEND_FACTOR INV_BLEND_FACTOR';
+  const alphaMode = isAdvanced ? (set.alphaMode || '').trim() : '';
+  const psFile = isAdvanced ? (set.psFile || '').trim() : '';
+  const usesBlendFactor =
+    !isAdvanced || /BLEND_FACTOR/i.test(blendMode) || /BLEND_FACTOR/i.test(alphaMode);
 
-  const lines = [
-    `[${shaderName}]`,
-    'blend = ADD BLEND_FACTOR INV_BLEND_FACTOR',
-    `blend_factor[0] = ${r}`,
-    `blend_factor[1] = ${g}`,
-    `blend_factor[2] = ${b}`,
-    `blend_factor[3] = ${a}`,
-  ];
+  const lines = [`[${shaderName}]`];
+
+  if (psFile) {
+    lines.push(`ps = ${psFile}`);
+  }
+
+  if (alphaMode) {
+    lines.push(`blend[0] = ${blendMode}`);
+    lines.push(`alpha[0] = ${alphaMode}`);
+  } else {
+    lines.push(`blend = ${blendMode}`);
+  }
+
+  if (usesBlendFactor) {
+    const r = formatNumber(set.blendR, 0.8);
+    const g = formatNumber(set.blendUniform ? set.blendR : set.blendG, 0.8);
+    const b = formatNumber(set.blendUniform ? set.blendR : set.blendB, 0.8);
+    const a = formatNumber(set.blendA, 1.0);
+    lines.push(`blend_factor[0] = ${r}`);
+    lines.push(`blend_factor[1] = ${g}`);
+    lines.push(`blend_factor[2] = ${b}`);
+    lines.push(`blend_factor[3] = ${a}`);
+  }
+
+  if (isAdvanced) {
+    if (set.alphaToCoverageFalse) {
+      lines.push('alpha_to_coverage = false');
+    }
+    if (set.depthWriteZero) {
+      lines.push('depth_enable = true');
+      if (set.depthFunc) {
+        lines.push(`depth_func = ${set.depthFunc}`);
+      }
+      lines.push('depth_write_mask = zero');
+    }
+    if (set.stencilDisable) {
+      lines.push('stencil_enable = false');
+    }
+    if (set.cullNone) {
+      lines.push('cull = none');
+    }
+  }
+
   if (set.handlingSkip) {
     lines.push('handling = skip');
   }
+
   lines.push(`drawindexed = ${drawItem.drawValue}`);
   return lines;
 }
