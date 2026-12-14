@@ -1,7 +1,7 @@
 {
   "id": "transparency-injector",
   "name": "반투명 주입기",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "3DMigoto/XXMI(ZZMI) INI 파일의 특정 drawindexed 구문에 CustomShader 또는 TTL(단일 투명도 / 텍스처 마스크) 반투명 구문을 세트 단위로 손쉽게 주입·관리합니다.",
   "author": "DPN",
   "icon": "💎",

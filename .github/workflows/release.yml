@@ -1,0 +1,74 @@
+name: Release Plugin
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v1.1.2)'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Determine tag and archive name
+        id: meta
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "zip_name=transparency-for-migoto-studio-${TAG}.zip" >> "$GITHUB_OUTPUT"
+
+      - name: Package runtime-only plugin ZIP
+        run: |
+          STAGE_DIR="dist-stage"
+          rm -rf "$STAGE_DIR"
+          mkdir -p "$STAGE_DIR"
+
+          # 런타임 필수 파일만 선별 (md, LICENSE, __pycache__, pyc, .git, .github, tests, docs 등 제외)
+          find . -type f \
+            ! -path './.git/*' \
+            ! -path './.github/*' \
+            ! -path './dist-stage/*' \
+            ! -path '*/__pycache__/*' \
+            ! -path './node_modules/*' \
+            ! -path './tests/*' \
+            ! -path './docs/*' \
+            ! -path './scripts/*' \
+            \( \
+              -iname '*.js' -o \
+              -iname '*.json' -o \
+              -iname '*.css' -o \
+              -iname '*.svg' -o \
+              -iname '*.png' -o \
+              -iname '*.jpg' -o \
+              -iname '*.jpeg' -o \
+              -iname '*.webp' -o \
+              -iname '*.hlsl' \
+            \) \
+            -exec cp --parents {} "$STAGE_DIR/" \;
+
+          echo "=== Packaged runtime files ==="
+          (cd "$STAGE_DIR" && find . -type f | sort)
+
+          (cd "$STAGE_DIR" && zip -r "../${{ steps.meta.outputs.zip_name }}" .)
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          ZIP="${{ steps.meta.outputs.zip_name }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ZIP" --clobber
+          else
+            gh release create "$TAG" "$ZIP" --title "$TAG" --generate-notes
+          fi
