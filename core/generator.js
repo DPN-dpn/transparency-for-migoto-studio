@@ -79,6 +79,17 @@ export function validateSet(set, doc = null) {
         errors.push('TTL 방식은 drawindexed = auto 구문에 사용할 수 없습니다.');
       }
     }
+  } else if (set.mode === 'zzmi_hybrid') {
+    const alpha = Number(set.ttlAlpha);
+    if (!Number.isFinite(alpha) || alpha < 0 || alpha > 1) {
+      errors.push('하이브리드 투명도(alpha)는 0.0 ~ 1.0 사이여야 합니다.');
+    }
+    if (doc) {
+      const hasAuto = selectedIds.some(id => doc.drawItemsById.get(id)?.isAuto);
+      if (hasAuto) {
+        errors.push('ZZMI 하이브리드 방식은 drawindexed = auto 구문에 사용할 수 없습니다.');
+      }
+    }
   } else {
     errors.push('알 수 없는 반투명 방식입니다.');
   }
@@ -146,7 +157,64 @@ function buildCustomShaderSectionLines(shaderName, set, drawItem) {
     lines.push('handling = skip');
   }
 
-  lines.push(`drawindexed = ${drawItem.drawValue}`);
+  if (isAdvanced && set.skipShadowDepth) {
+    lines.push('if ps != 770079');
+    lines.push(`\tdrawindexed = ${drawItem.drawValue}`);
+    lines.push('endif');
+  } else {
+    lines.push(`drawindexed = ${drawItem.drawValue}`);
+  }
+  return lines;
+}
+
+/**
+ * ZZMI 하이브리드 전용 네이티브 CustomShader 섹션 생성 (depth_write_mask = zero 금지, alpha 동기화)
+ */
+function buildHybridCustomShaderLines(shaderName, alpha, drawItem) {
+  const aStr = formatNumber(alpha, 0.85);
+  return [
+    `[${shaderName}]`,
+    'blend = ADD BLEND_FACTOR INV_BLEND_FACTOR',
+    `blend_factor[0] = ${aStr}`,
+    `blend_factor[1] = ${aStr}`,
+    `blend_factor[2] = ${aStr}`,
+    'blend_factor[3] = 1',
+    'handling = skip',
+    `drawindexed = ${drawItem.drawValue}`,
+  ];
+}
+
+/**
+ * ZZMI 하이브리드 호출 블록 생성 (월드=네이티브 / 그림자 패스=일반 / 캐선창=TTL)
+ */
+function buildHybridCallLines(drawItem, { alpha, shaderName, keepDrawComment }) {
+  const indent = drawItem.indent || '';
+  const inner = `${indent}\t`;
+  const { p1, p2, p3 } = parseDrawIndexedParams(drawItem.drawValue);
+  const isOpaque = !shaderName || Number(alpha) >= 1;
+  const aStr = isOpaque ? '1' : formatNumber(alpha, 0.85);
+
+  const lines = [
+    `${indent}if DRAW_TYPE == 4`,
+    isOpaque
+      ? `${inner}drawindexed = ${drawItem.drawValue}`
+      : `${inner}run = ${shaderName}`,
+    `${indent}elif !@o0 && @oD && ps != 770079`,
+    `${inner}drawindexed = ${drawItem.drawValue}`,
+    `${indent}else`,
+    `${inner}$\\TTL\\alpha = ${aStr}`,
+  ];
+  if (p1) lines.push(`${inner}$\\TTL\\_1 = ${p1}`);
+  lines.push(`${inner}$\\TTL\\_2 = ${p2 || '0'}`);
+  if (p3 && p3 !== '0') {
+    lines.push(`${inner}$\\TTL\\_3 = ${p3}`);
+  }
+  lines.push(`${inner}run = CommandList\\TTL\\Draw`);
+  lines.push(`${indent}endif`);
+
+  if (keepDrawComment) {
+    lines.push(`${indent}; drawindexed = ${drawItem.drawValue}`);
+  }
   return lines;
 }
 
@@ -295,6 +363,30 @@ export function generateSetPreview(set, doc) {
     return out.join('\n');
   }
 
+  if (set.mode === 'zzmi_hybrid') {
+    const alpha = Number(set.ttlAlpha ?? 0.85);
+    const isOpaque = alpha >= 1;
+    const shaderName = isOpaque ? '' : 'CustomShaderHybrid01';
+    const callLines = buildHybridCallLines(
+      { ...sampleItem, indent: '' },
+      { alpha, shaderName, keepDrawComment: Boolean(set.keepTtlDrawComment) }
+    );
+    const out = [
+      `; [적용 위치: ${sampleItem.sectionName}] (ZZMI 하이브리드)`,
+      ...callLines,
+    ];
+    if (!isOpaque) {
+      out.push('', ...buildHybridCustomShaderLines(shaderName, alpha, sampleItem));
+    }
+    if (set.includeOpaqueInTtl) {
+      out.push(
+        '',
+        '; ※ 같은 섹션의 미선택 불투명 파츠도 캐선창 1px 틈 방지를 위해 TTL(alpha=1) 하이브리드 블록으로 자동 감싸집니다.'
+      );
+    }
+    return out.join('\n');
+  }
+
   return '';
 }
 
@@ -355,13 +447,20 @@ export function generateModifiedIni(doc, sets) {
     }
   };
 
-  // 1차 패스: 기존 섹션명 재사용 우선 예약
+  // 1차 패스: 기존 섹션명 재사용 우선 예약 (CustomShader & ZZMI 하이브리드)
   for (const item of doc.allDrawItems) {
     const set = itemToSet.get(item.id);
-    if (!set || set.mode !== 'custom_shader') continue;
+    if (!set) continue;
+    const isCs = set.mode === 'custom_shader';
+    const isHybridSemi = set.mode === 'zzmi_hybrid' && Number(set.ttlAlpha ?? 0.85) < 1;
+    if (!isCs && !isHybridSemi) continue;
+
     const ext = item.existingTransparency;
-    if (ext && ext.mode === 'custom_shader' && ext.shaderSectionName) {
-      const cleanPrefix = sanitizeSectionPrefix(set.shaderPrefix);
+    if (ext && (ext.mode === 'custom_shader' || ext.mode === 'zzmi_hybrid') && ext.shaderSectionName) {
+      const targetPrefix = isCs
+        ? set.shaderPrefix || 'CustomShaderTransparency'
+        : set.shaderPrefix || 'CustomShaderHybrid';
+      const cleanPrefix = sanitizeSectionPrefix(targetPrefix, isCs ? 'CustomShaderTransparency' : 'CustomShaderHybrid');
       if (
         ext.shaderSectionName.toLowerCase().startsWith(cleanPrefix.toLowerCase()) &&
         !usedSectionNamesLower.has(ext.shaderSectionName.toLowerCase())
@@ -372,24 +471,39 @@ export function generateModifiedIni(doc, sets) {
     }
   }
 
-  // 2차 패스: 나머지 CustomShader 항목 이름 할당 + 섹션 본문 생성
+  // 2차 패스: 나머지 CustomShader / ZZMI 하이브리드 항목 이름 할당 + 섹션 본문 생성
   for (const item of doc.allDrawItems) {
     const set = itemToSet.get(item.id);
-    if (!set || set.mode !== 'custom_shader') continue;
+    if (!set) continue;
+    const isCs = set.mode === 'custom_shader';
+    const isHybridSemi = set.mode === 'zzmi_hybrid' && Number(set.ttlAlpha ?? 0.85) < 1;
+    if (!isCs && !isHybridSemi) continue;
 
     let shaderName = itemAssignedShaderName.get(item.id);
     if (!shaderName) {
-      shaderName = allocateShaderName(set.shaderPrefix);
+      const fallbackPrefix = isCs ? 'CustomShaderTransparency' : 'CustomShaderHybrid';
+      shaderName = allocateShaderName(set.shaderPrefix || fallbackPrefix);
       itemAssignedShaderName.set(item.id, shaderName);
     }
 
     const existingSec = doc.customShadersByName.get(shaderName.toLowerCase()) || null;
     shaderSectionDefs.set(shaderName.toLowerCase(), {
       name: shaderName,
-      lines: buildCustomShaderSectionLines(shaderName, set, item),
+      lines: isCs
+        ? buildCustomShaderSectionLines(shaderName, set, item)
+        : buildHybridCustomShaderLines(shaderName, set.ttlAlpha, item),
       ownerSectionName: item.sectionName,
       existingSec,
     });
+  }
+
+  // 같은 섹션의 미선택 불투명 파츠를 TTL(alpha=1) 하이브리드에 자동 포함할 섹션 집합
+  const sectionsWithAutoOpaqueHybrid = new Map(); // sectionName -> keepDrawComment
+  for (const item of doc.allDrawItems) {
+    const set = itemToSet.get(item.id);
+    if (set && set.mode === 'zzmi_hybrid' && set.includeOpaqueInTtl) {
+      sectionsWithAutoOpaqueHybrid.set(item.sectionName, Boolean(set.keepTtlDrawComment));
+    }
   }
 
   // 신규 텍스처 [Resource...] 섹션 예약 (TTL 텍스처 파일 모드)
@@ -427,12 +541,32 @@ export function generateModifiedIni(doc, sets) {
       } else if (set.mode === 'ttl_texture') {
         const resName = setResolvedTextureResource.get(set.id);
         newLines = buildTtlTextureLines(set, item, resName);
+      } else if (set.mode === 'zzmi_hybrid') {
+        const alpha = Number(set.ttlAlpha ?? 0.85);
+        const shaderName = alpha < 1 ? itemAssignedShaderName.get(item.id) : '';
+        newLines = buildHybridCallLines(item, {
+          alpha,
+          shaderName,
+          keepDrawComment: Boolean(set.keepTtlDrawComment),
+        });
       }
 
       replacements.push({
         startLine: item.replaceStartLine,
         endLine: item.replaceEndLine,
         newLines,
+      });
+    } else if (!item.isAuto && sectionsWithAutoOpaqueHybrid.has(item.sectionName)) {
+      // 하이브리드 섹션의 미선택 불투명 파츠 -> 캐선창 1px 틈 방지용 불투명(alpha=1) 하이브리드 블록 적용
+      const keepComment = sectionsWithAutoOpaqueHybrid.get(item.sectionName);
+      replacements.push({
+        startLine: item.replaceStartLine,
+        endLine: item.replaceEndLine,
+        newLines: buildHybridCallLines(item, {
+          alpha: 1,
+          shaderName: '',
+          keepDrawComment: keepComment,
+        }),
       });
     } else if (ext) {
       // 이전에 반투명이 적용되어 있었지만 현재 어떤 세트에도 속하지 않음 -> 원래 drawindexed로 원복

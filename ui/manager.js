@@ -114,9 +114,11 @@ export async function renderTransparencyManagerTab(container, context) {
       depthFunc: '',
       alphaToCoverageFalse: false,
       stencilDisable: false,
+      skipShadowDepth: false,
       keepDrawComment: true,
       ttlAlpha: 0.8,
       keepTtlDrawComment: true,
+      includeOpaqueInTtl: true,
       textureSourceType: defaultRes ? 'existing' : 'file',
       textureResource: defaultRes,
       textureFilePath:

@@ -49,6 +49,7 @@ function parseTransparencyCustomShader(sec, lines) {
   let depthFunc = '';
   let alphaToCoverageFalse = false;
   let stencilDisable = false;
+  let skipShadowDepth = false;
   let drawIndexedValue = null;
   let drawComment = '';
 
@@ -119,6 +120,11 @@ function parseTransparencyCustomShader(sec, lines) {
       continue;
     }
 
+    if (/^if\s+ps\s*!=\s*770079\b/i.test(trimmed)) {
+      skipShadowDepth = true;
+      continue;
+    }
+
     const drawMatch = trimmed.match(/^drawindexed\s*=\s*(.+?)(?:\s*[;#].*)?$/i);
     if (drawMatch) {
       drawIndexedValue = drawMatch[1].trim();
@@ -148,6 +154,7 @@ function parseTransparencyCustomShader(sec, lines) {
     depthFunc,
     alphaToCoverageFalse,
     stencilDisable,
+    skipShadowDepth,
     drawIndexedValue,
     drawComment,
   };
@@ -236,6 +243,155 @@ function inferCommonShaderPrefix(names) {
 }
 
 /**
+ * 단일 drawindexed용 ZZMI 하이브리드 블록 감지:
+ * if DRAW_TYPE == 4
+ *   (run = CustomShader... 또는 drawindexed = ...)
+ * elif !@o0 && @oD && ps != 770079
+ *   drawindexed = ...
+ * else
+ *   $\TTL\alpha = ...
+ *   $\TTL\_1 = ...
+ *   $\TTL\_2 = ...
+ *   run = CommandList\TTL\Draw
+ * endif
+ */
+function tryParseHybridBlock(lines, ifLine, maxLine, customShadersByName) {
+  const ifTrim = lines[ifLine].trim();
+  if (!/^if\s+DRAW_TYPE\s*==\s*4\b/i.test(ifTrim)) return null;
+
+  let elifLine = -1;
+  let elseLine = -1;
+  let endifLine = -1;
+  let depth = 0;
+
+  for (let k = ifLine + 1; k <= maxLine; k++) {
+    const t = lines[k].trim();
+    if (!t || t.startsWith(';') || t.startsWith('#')) continue;
+    if (/^if\s+/i.test(t)) {
+      depth++;
+      continue;
+    }
+    if (/^endif\b/i.test(t)) {
+      if (depth === 0) {
+        endifLine = k;
+        break;
+      }
+      depth--;
+      continue;
+    }
+    if (depth === 0) {
+      if (/^(?:elif|else\s+if)\s+/i.test(t) && /770079/.test(t) && elifLine === -1) {
+        elifLine = k;
+      } else if (/^else\b/i.test(t) && elseLine === -1) {
+        elseLine = k;
+      }
+    }
+  }
+
+  if (elifLine === -1 || elseLine === -1 || endifLine === -1) return null;
+
+  // 1) if DRAW_TYPE == 4 내부 확인 (단일 항목만 매칭)
+  let shaderSectionName = '';
+  let worldDrawValue = '';
+  let worldActionCount = 0;
+
+  for (let k = ifLine + 1; k < elifLine; k++) {
+    const t = lines[k].trim();
+    if (!t || t.startsWith(';') || t.startsWith('#')) continue;
+    const csM = t.match(/^run\s*=\s*(CustomShader[^\s;#]+)/i);
+    if (csM) {
+      shaderSectionName = csM[1].trim();
+      worldActionCount++;
+      continue;
+    }
+    const dM = t.match(/^drawindexed\s*=\s*(.+?)(?:\s*[;#].*)?$/i);
+    if (dM) {
+      worldDrawValue = dM[1].trim();
+      worldActionCount++;
+      continue;
+    }
+    // 예상치 못한 구문이 있으면 자동 블록으로 간주하지 않음
+    return null;
+  }
+  if (worldActionCount !== 1) return null;
+
+  // 2) elif 그림자 패스 내부 확인
+  let shadowDrawValue = '';
+  for (let k = elifLine + 1; k < elseLine; k++) {
+    const t = lines[k].trim();
+    if (!t || t.startsWith(';') || t.startsWith('#')) continue;
+    const dM = t.match(/^drawindexed\s*=\s*(.+?)(?:\s*[;#].*)?$/i);
+    if (dM) {
+      shadowDrawValue = dM[1].trim();
+    } else {
+      return null;
+    }
+  }
+
+  // 3) else 캐선창 TTL 분기 확인
+  let hasTtlRun = false;
+  let alpha = 0.85;
+  let p1 = '';
+  let p2 = '0';
+  let p3 = '0';
+
+  for (let k = elseLine + 1; k < endifLine; k++) {
+    const t = lines[k].trim();
+    if (!t || t.startsWith(';') || t.startsWith('#')) continue;
+    if (/^run\s*=\s*CommandList[\\/]TTL[\\/]Draw\b/i.test(t)) {
+      if (hasTtlRun) return null; // 다중 TTL 블록은 단일 항목이 아님
+      hasTtlRun = true;
+      continue;
+    }
+    const aM = t.match(/^\$?\\?TTL\\alpha\s*=\s*([0-9.+-]+)/i);
+    if (aM) {
+      const v = parseFloat(aM[1]);
+      if (Number.isFinite(v)) alpha = v;
+      continue;
+    }
+    const p1M = t.match(/^\$?\\?TTL\\_1\s*=\s*([^\s;#]+)/i);
+    if (p1M) { p1 = p1M[1].trim(); continue; }
+    const p2M = t.match(/^\$?\\?TTL\\_2\s*=\s*([^\s;#]+)/i);
+    if (p2M) { p2 = p2M[1].trim(); continue; }
+    const p3M = t.match(/^\$?\\?TTL\\_3\s*=\s*([^\s;#]+)/i);
+    if (p3M) { p3 = p3M[1].trim(); continue; }
+    return null;
+  }
+  if (!hasTtlRun) return null;
+
+  const csInfo = shaderSectionName
+    ? customShadersByName.get(shaderSectionName.toLowerCase()) || null
+    : null;
+
+  let replaceEndLine = endifLine;
+  let commentedDraw = null;
+  if (endifLine + 1 <= maxLine) {
+    const cDrawBelow = parseCommentedDrawIndexed(lines[endifLine + 1].trim());
+    if (cDrawBelow) {
+      commentedDraw = cDrawBelow;
+      replaceEndLine = endifLine + 1;
+    }
+  }
+
+  const drawValue =
+    commentedDraw ||
+    csInfo?.drawIndexedValue ||
+    worldDrawValue ||
+    shadowDrawValue ||
+    (p1 ? `${p1}, ${p2 || '0'}, ${p3 || '0'}` : 'auto');
+
+  return {
+    replaceStartLine: ifLine,
+    replaceEndLine,
+    drawValue,
+    alpha,
+    shaderSectionName: csInfo ? csInfo.sectionName : shaderSectionName,
+    isOpaqueHybrid: !shaderSectionName && alpha >= 1,
+    hadDrawComment: Boolean(commentedDraw),
+  };
+}
+
+/**
  * INI 텍스트 전체를 반투명 주입기용 구조로 파싱
  */
 export function parseIniForTransparency(rawText) {
@@ -309,6 +465,40 @@ export function parseIniForTransparency(rawText) {
 
       // 조건문 스택 추적
       if (/^if\s+/i.test(trimmed)) {
+        // ZZMI 하이브리드 블록인지 우선 확인
+        const hybrid = tryParseHybridBlock(lines, i, sec.endLine, customShadersByName);
+        if (hybrid) {
+          const indentMatch = rawLine.match(/^(\s*)/);
+          const indent = indentMatch ? indentMatch[1] : '';
+          const conditionText = condStack.length > 0 ? condStack.join(' > ') : '';
+          const comment = collectPrecedingComment(lines, hybrid.replaceStartLine, sec.startLine + 1);
+
+          const item = {
+            id: `${sec.name}::${items.length}`,
+            sectionName: sec.name,
+            indexInSection: items.length,
+            drawValue: hybrid.drawValue,
+            isAuto: /^auto$/i.test(hybrid.drawValue.trim()),
+            comment: comment || (hybrid.isOpaqueHybrid ? `Hybrid 불투명 (${hybrid.drawValue})` : `Hybrid (${hybrid.drawValue})`),
+            hasComment: Boolean(comment),
+            conditionText,
+            indent,
+            replaceStartLine: hybrid.replaceStartLine,
+            replaceEndLine: hybrid.replaceEndLine,
+            existingTransparency: {
+              mode: 'zzmi_hybrid',
+              alpha: hybrid.alpha,
+              shaderSectionName: hybrid.shaderSectionName,
+              isOpaqueHybrid: hybrid.isOpaqueHybrid,
+              hadDrawComment: hybrid.hadDrawComment,
+            },
+          };
+          items.push(item);
+          drawItemsById.set(item.id, item);
+          allDrawItems.push(item);
+          i = hybrid.replaceEndLine;
+          continue;
+        }
         condStack.push(trimmed);
         continue;
       }
@@ -495,6 +685,7 @@ export function parseIniForTransparency(rawText) {
               depthFunc: csInfo.depthFunc,
               alphaToCoverageFalse: csInfo.alphaToCoverageFalse,
               stencilDisable: csInfo.stencilDisable,
+              skipShadowDepth: csInfo.skipShadowDepth,
               hadDrawComment: Boolean(commentedDraw),
             },
           };
@@ -560,10 +751,32 @@ export function parseIniForTransparency(rawText) {
 
 function buildDetectedSets(allDrawItems) {
   const groups = new Map();
+  const sectionsWithSemiHybrid = new Set();
+  const sectionsWithOpaqueHybrid = new Set();
+
+  for (const item of allDrawItems) {
+    const ext = item.existingTransparency;
+    if (!ext || ext.mode !== 'zzmi_hybrid') continue;
+    if (ext.isOpaqueHybrid) {
+      sectionsWithOpaqueHybrid.add(item.sectionName);
+    } else {
+      sectionsWithSemiHybrid.add(item.sectionName);
+    }
+  }
 
   for (const item of allDrawItems) {
     const ext = item.existingTransparency;
     if (!ext) continue;
+
+    // 같은 섹션에 반투명 하이브리드 항목이 함께 있는 불투명 하이브리드 항목은
+    // includeOpaqueInTtl=true 옵션으로 자동 복원되므로 별도 세트로 분리하지 않음
+    if (
+      ext.mode === 'zzmi_hybrid' &&
+      ext.isOpaqueHybrid &&
+      sectionsWithSemiHybrid.has(item.sectionName)
+    ) {
+      continue;
+    }
 
     let key = '';
     if (ext.mode === 'custom_shader') {
@@ -580,11 +793,14 @@ function buildDetectedSets(allDrawItems) {
         ext.depthFunc || '',
         ext.alphaToCoverageFalse ? 1 : 0,
         ext.stencilDisable ? 1 : 0,
+        ext.skipShadowDepth ? 1 : 0,
       ].join('|');
     } else if (ext.mode === 'ttl_alpha') {
       key = `ttl_a|${formatNumber(ext.alpha)}`;
     } else if (ext.mode === 'ttl_texture') {
       key = `ttl_t|${ext.textureResource.toLowerCase()}|${ext.maskChannel}|${ext.maskInvert}|${formatNumber(ext.alpha)}`;
+    } else if (ext.mode === 'zzmi_hybrid') {
+      key = `hybrid|${formatNumber(ext.alpha)}`;
     }
 
     if (!groups.has(key)) {
@@ -616,7 +832,8 @@ function buildDetectedSets(allDrawItems) {
           ext.cullNone ||
           ext.depthWriteZero ||
           ext.alphaToCoverageFalse ||
-          ext.stencilDisable
+          ext.stencilDisable ||
+          ext.skipShadowDepth
       );
 
       detectedSets.push({
@@ -641,9 +858,11 @@ function buildDetectedSets(allDrawItems) {
         depthFunc: ext.depthFunc || '',
         alphaToCoverageFalse: Boolean(ext.alphaToCoverageFalse),
         stencilDisable: Boolean(ext.stencilDisable),
+        skipShadowDepth: Boolean(ext.skipShadowDepth),
         keepDrawComment: items.some(it => it.existingTransparency.hadDrawComment),
         ttlAlpha: 0.8,
         keepTtlDrawComment: true,
+        includeOpaqueInTtl: true,
         textureSourceType: 'existing',
         textureResource: '',
         textureFilePath: '',
@@ -673,9 +892,11 @@ function buildDetectedSets(allDrawItems) {
         depthFunc: '',
         alphaToCoverageFalse: false,
         stencilDisable: false,
+        skipShadowDepth: false,
         keepDrawComment: true,
         ttlAlpha: ext.alpha,
         keepTtlDrawComment: items.some(it => it.existingTransparency.hadDrawComment),
+        includeOpaqueInTtl: true,
         textureSourceType: 'existing',
         textureResource: '',
         textureFilePath: '',
@@ -705,14 +926,59 @@ function buildDetectedSets(allDrawItems) {
         depthFunc: '',
         alphaToCoverageFalse: false,
         stencilDisable: false,
+        skipShadowDepth: false,
         keepDrawComment: true,
         ttlAlpha: ext.alpha,
         keepTtlDrawComment: items.some(it => it.existingTransparency.hadDrawComment),
+        includeOpaqueInTtl: true,
         textureSourceType: 'existing',
         textureResource: ext.textureResource,
         textureFilePath: '',
         maskChannel: ext.maskChannel,
         maskInvert: ext.maskInvert,
+      });
+    } else if (ext.mode === 'zzmi_hybrid') {
+      const shaderNames = items
+        .map(it => it.existingTransparency.shaderSectionName)
+        .filter(Boolean);
+      const prefix =
+        shaderNames.length > 0
+          ? inferCommonShaderPrefix(shaderNames)
+          : 'CustomShaderHybrid';
+      const hasOpaqueSibling = items.some(it => sectionsWithOpaqueHybrid.has(it.sectionName));
+
+      detectedSets.push({
+        id: generateId(`det_${idx++}`),
+        name: `ZZMI 하이브리드 (${formatNumber(ext.alpha)})`,
+        isDetected: true,
+        mode: 'zzmi_hybrid',
+        isAdvanced: false,
+        selectedDrawIds,
+        shaderPrefix: prefix,
+        blendMode: 'ADD BLEND_FACTOR INV_BLEND_FACTOR',
+        alphaMode: '',
+        psFile: '',
+        blendUniform: true,
+        blendR: ext.alpha,
+        blendG: ext.alpha,
+        blendB: ext.alpha,
+        blendA: 1.0,
+        handlingSkip: true,
+        cullNone: false,
+        depthWriteZero: false,
+        depthFunc: '',
+        alphaToCoverageFalse: false,
+        stencilDisable: false,
+        skipShadowDepth: false,
+        keepDrawComment: true,
+        ttlAlpha: ext.alpha,
+        keepTtlDrawComment: items.some(it => it.existingTransparency.hadDrawComment),
+        includeOpaqueInTtl: hasOpaqueSibling,
+        textureSourceType: 'existing',
+        textureResource: '',
+        textureFilePath: '',
+        maskChannel: 3,
+        maskInvert: 0,
       });
     }
   }

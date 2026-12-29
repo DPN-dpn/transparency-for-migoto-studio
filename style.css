@@ -213,11 +213,11 @@
 /* 반투명 방식 선택 카드 */
 .trp-mode-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(2, 1fr);
   gap: 8px;
 }
 
-@media (max-width: 720px) {
+@media (max-width: 640px) {
   .trp-mode-grid {
     grid-template-columns: 1fr;
   }

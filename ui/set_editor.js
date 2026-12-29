@@ -39,6 +39,13 @@ const MODE_DEFS = [
     badgeClass: 'warn',
     desc: '텍스처 채널(R/G/B/A)로 파츠 분리 없이 세밀한 반투명 마스크 적용.',
   },
+  {
+    id: 'zzmi_hybrid',
+    title: 'ZZMI 하이브리드',
+    badge: 'ZZMI 추천',
+    badgeClass: 'success',
+    desc: '인게임 월드=네이티브 블렌딩(특수효과·안개 유지), 캐선창=TTL로 자동 분기.',
+  },
 ];
 
 const MASK_CHANNEL_OPTIONS = [
@@ -272,6 +279,18 @@ export function createSetEditorPane({ context, state, onChange, onRefreshTexture
             set.ttlAlpha = 1.0;
           }
         }
+        // 하이브리드 모드로 처음 전환 시 기본 접두사 및 alpha 0.85 설정
+        if (def.id === 'zzmi_hybrid' && !set.isDetected) {
+          if (!set.shaderPrefix || set.shaderPrefix === 'CustomShaderTransparency') {
+            set.shaderPrefix = 'CustomShaderHybrid';
+          }
+          if (set.ttlAlpha === 0.8) {
+            set.ttlAlpha = 0.85;
+          }
+          if (set.includeOpaqueInTtl === undefined) {
+            set.includeOpaqueInTtl = true;
+          }
+        }
         render();
         if (typeof onChange === 'function') onChange({ soft: true });
       });
@@ -279,13 +298,13 @@ export function createSetEditorPane({ context, state, onChange, onRefreshTexture
     }
     modeBox.append(modeGrid);
 
-    if (set.mode === 'ttl_alpha' || set.mode === 'ttl_texture') {
+    if (set.mode === 'ttl_alpha' || set.mode === 'ttl_texture' || set.mode === 'zzmi_hybrid') {
       const zzmiWarn = document.createElement('div');
       zzmiWarn.className = 'trp-notice warn';
-      zzmiWarn.innerHTML = `
-        <span>⚠️</span>
-        <span><b>ZZMI 전용 기능:</b> TTL(Transparency Texture Lib)은 ZZMI 환경에서만 동작합니다. 원신(GIMI), 스타레일(SRMI) 등 다른 게임에서는 <b>CustomShader (범용)</b> 방식을 사용해 주세요.</span>
-      `;
+      zzmiWarn.innerHTML =
+        set.mode === 'zzmi_hybrid'
+          ? `<span>⚠️</span><span><b>ZZMI + TTLib 전용 기능:</b> 인게임 월드(<code>DRAW_TYPE == 4</code>)는 네이티브 블렌딩, 그림자 패스(<code>ps != 770079</code>)는 일반 드로우, 캐선창은 TTL로 분기합니다.</span>`
+          : `<span>⚠️</span><span><b>ZZMI 전용 기능:</b> TTL(Transparency Texture Lib)은 ZZMI 환경에서만 동작합니다. 원신(GIMI), 스타레일(SRMI) 등 다른 게임에서는 <b>CustomShader (범용)</b> 방식을 사용해 주세요.</span>`;
       modeBox.append(zzmiWarn);
     }
 
@@ -576,13 +595,21 @@ export function createSetEditorPane({ context, state, onChange, onRefreshTexture
             refreshPreviewOnly();
           },
         });
+        const shadowDepthCb = context.ui.createCheckbox({
+          label: '그림자 뎁스 패스 제외 (if ps != 770079 · ZZMI TTL)',
+          checked: Boolean(set.skipShadowDepth),
+          onChange: checked => {
+            set.skipShadowDepth = checked;
+            refreshPreviewOnly();
+          },
+        });
         advCheckGrid.append(
           toElement(cullCb),
           toElement(depthCb),
           toElement(atcCb),
           toElement(stencilCb)
         );
-        optBox.append(advCheckGrid);
+        optBox.append(advCheckGrid, toElement(shadowDepthCb));
 
         if (set.depthWriteZero) {
           const curDepthFunc = set.depthFunc || '';
@@ -860,6 +887,46 @@ export function createSetEditorPane({ context, state, onChange, onRefreshTexture
         },
       });
       optBox.append(toElement(commentCb));
+    } else if (set.mode === 'zzmi_hybrid') {
+      optBox.append(
+        createOpacitySliderRow({
+          label: '투명도 (동기화)',
+          value: set.ttlAlpha ?? 0.85,
+          onChange: v => {
+            set.ttlAlpha = v;
+            set.blendR = v;
+            set.blendG = v;
+            set.blendB = v;
+            refreshPreviewOnly();
+          },
+        })
+      );
+
+      const opaqueCb = context.ui.createCheckbox({
+        label: '같은 섹션의 미선택 불투명 파츠도 캐선창 TTL(alpha=1)에 자동 포함 (1px 틈 방지)',
+        checked: Boolean(set.includeOpaqueInTtl),
+        onChange: checked => {
+          set.includeOpaqueInTtl = checked;
+          refreshPreviewOnly();
+        },
+      });
+      optBox.append(toElement(opaqueCb));
+
+      const commentCb = context.ui.createCheckbox({
+        label: '원본 ; drawindexed 주석 보존',
+        checked: Boolean(set.keepTtlDrawComment),
+        onChange: checked => {
+          set.keepTtlDrawComment = checked;
+          refreshPreviewOnly();
+        },
+      });
+      optBox.append(toElement(commentCb));
+
+      const hybridHint = document.createElement('div');
+      hybridHint.className = 'trp-notice info';
+      hybridHint.innerHTML =
+        '<span>ℹ️</span><span>네이티브 <code>CustomShader</code>의 <code>blend_factor</code>와 캐선창 <code>$\\TTL\\alpha</code>가 자동으로 동기화되며, 배경 덮임 방지를 위해 <code>depth_write_mask</code>는 기본값(<code>all</code>)을 유지합니다.</span>';
+      optBox.append(hybridHint);
     }
 
     inner.append(optBox);
@@ -1051,6 +1118,10 @@ export function createSetEditorPane({ context, state, onChange, onRefreshTexture
                   ? '기존 CS'
                   : it.existingTransparency.mode === 'ttl_alpha'
                   ? '기존 TTL'
+                  : it.existingTransparency.mode === 'zzmi_hybrid'
+                  ? it.existingTransparency.isOpaqueHybrid
+                    ? '기존 하이브리드(불투명)'
+                    : '기존 하이브리드'
                   : '기존 TTL텍스처';
               labelRow.append(extSpan);
             }

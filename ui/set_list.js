@@ -37,6 +37,14 @@ function getModeSummary(set) {
       sub: `$\\TTL\\alpha = ${formatNumber(set.ttlAlpha)}`,
     };
   }
+  if (set.mode === 'zzmi_hybrid') {
+    return {
+      badge: 'ZZMI 하이브리드',
+      badgeClass: 'success',
+      isZzmi: true,
+      sub: `월드=네이티브 / 캐선창=TTL · alpha ${formatNumber(set.ttlAlpha, 0.85)}${set.includeOpaqueInTtl ? ' · 틈 방지' : ''}`,
+    };
+  }
   const texLabel =
     set.textureSourceType === 'file'
       ? set.textureFilePath || '(파일 미선택)'
