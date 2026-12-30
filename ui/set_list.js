@@ -3,7 +3,7 @@
  * 좌측 반투명 세트 목록 패널 (세트 추가 / 선택 / 삭제)
  */
 import { toElement, escapeHtml, formatNumber } from '../core/utils.js';
-import { validateSet } from '../core/generator.js';
+import { validateSet, computeHybridNativeBlendFactor } from '../core/generator.js';
 
 function getModeSummary(set) {
   if (set.mode === 'custom_shader') {
@@ -38,11 +38,13 @@ function getModeSummary(set) {
     };
   }
   if (set.mode === 'zzmi_hybrid') {
+    const ttlA = Number(set.ttlAlpha ?? 0.95);
+    const nativeBf = computeHybridNativeBlendFactor(ttlA);
     return {
       badge: 'ZZMI 하이브리드',
       badgeClass: 'success',
       isZzmi: true,
-      sub: `월드=네이티브 / 캐선창=TTL · alpha ${formatNumber(set.ttlAlpha, 0.85)}${set.includeOpaqueInTtl ? ' · 틈 방지' : ''}`,
+      sub: `TTL ${formatNumber(ttlA, 0.95)} / 네이티브 ${formatNumber(nativeBf, 0.85)}${set.includeOpaqueInTtl ? ' · 틈 방지' : ''}`,
     };
   }
   const texLabel =

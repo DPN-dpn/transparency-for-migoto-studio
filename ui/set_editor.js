@@ -15,7 +15,12 @@ import {
   buildResourceNameFromFile,
   computeRelativePath,
 } from '../core/utils.js';
-import { generateSetPreview, validateSet } from '../core/generator.js';
+import {
+  generateSetPreview,
+  validateSet,
+  computeHybridNativeBlendFactor,
+  computeHybridTtlAlphaFromNative,
+} from '../core/generator.js';
 
 const MODE_DEFS = [
   {
@@ -279,13 +284,13 @@ export function createSetEditorPane({ context, state, onChange, onRefreshTexture
             set.ttlAlpha = 1.0;
           }
         }
-        // 하이브리드 모드로 처음 전환 시 기본 접두사 및 alpha 0.85 설정
+        // 하이브리드 모드로 처음 전환 시 기본 접두사 및 alpha 0.95 (네이티브 0.85) 설정
         if (def.id === 'zzmi_hybrid' && !set.isDetected) {
           if (!set.shaderPrefix || set.shaderPrefix === 'CustomShaderTransparency') {
             set.shaderPrefix = 'CustomShaderHybrid';
           }
           if (set.ttlAlpha === 0.8) {
-            set.ttlAlpha = 0.85;
+            set.ttlAlpha = 0.95;
           }
           if (set.includeOpaqueInTtl === undefined) {
             set.includeOpaqueInTtl = true;
@@ -888,19 +893,44 @@ export function createSetEditorPane({ context, state, onChange, onRefreshTexture
       });
       optBox.append(toElement(commentCb));
     } else if (set.mode === 'zzmi_hybrid') {
-      optBox.append(
-        createOpacitySliderRow({
-          label: '투명도 (동기화)',
-          value: set.ttlAlpha ?? 0.85,
-          onChange: v => {
-            set.ttlAlpha = v;
-            set.blendR = v;
-            set.blendG = v;
-            set.blendB = v;
-            refreshPreviewOnly();
-          },
-        })
-      );
+      const curTtlAlpha = Number(set.ttlAlpha ?? 0.95);
+      const curNativeBf = computeHybridNativeBlendFactor(curTtlAlpha);
+
+      const ttlRow = createOpacitySliderRow({
+        label: '캐선창 TTL (α)',
+        value: curTtlAlpha,
+        onChange: v => {
+          set.ttlAlpha = v;
+          const bf = computeHybridNativeBlendFactor(v);
+          set.blendR = bf;
+          set.blendG = bf;
+          set.blendB = bf;
+          const nativeRange = nativeRow.querySelector('input[type="range"]');
+          const nativeNum = nativeRow.querySelector('input[type="number"]');
+          if (nativeRange) nativeRange.value = String(bf);
+          if (nativeNum) nativeNum.value = formatNumber(bf, 0.85);
+          refreshPreviewOnly();
+        },
+      });
+
+      const nativeRow = createOpacitySliderRow({
+        label: '월드 네이티브',
+        value: curNativeBf,
+        onChange: bf => {
+          const ttl = computeHybridTtlAlphaFromNative(bf);
+          set.ttlAlpha = ttl;
+          set.blendR = bf;
+          set.blendG = bf;
+          set.blendB = bf;
+          const ttlRange = ttlRow.querySelector('input[type="range"]');
+          const ttlNum = ttlRow.querySelector('input[type="number"]');
+          if (ttlRange) ttlRange.value = String(ttl);
+          if (ttlNum) ttlNum.value = formatNumber(ttl, 0.95);
+          refreshPreviewOnly();
+        },
+      });
+
+      optBox.append(ttlRow, nativeRow);
 
       const opaqueCb = context.ui.createCheckbox({
         label: '같은 섹션의 미선택 불투명 파츠도 캐선창 TTL(alpha=1)에 자동 포함 (1px 틈 방지)',
@@ -925,7 +955,7 @@ export function createSetEditorPane({ context, state, onChange, onRefreshTexture
       const hybridHint = document.createElement('div');
       hybridHint.className = 'trp-notice info';
       hybridHint.innerHTML =
-        '<span>ℹ️</span><span>네이티브 <code>CustomShader</code>의 <code>blend_factor</code>와 캐선창 <code>$\\TTL\\alpha</code>가 자동으로 동기화되며, 배경 덮임 방지를 위해 <code>depth_write_mask</code>는 기본값(<code>all</code>)을 유지합니다.</span>';
+        '<span>ℹ️</span><span>월드 네이티브 <code>blend_factor</code>는 <code>1 - (1 - α) × 3</code> 공식으로 자동 보정되며(0~1 범위), 배경 덮임 방지를 위해 <code>depth_write_mask</code>는 기본값(<code>all</code>)을 유지합니다.</span>';
       optBox.append(hybridHint);
     }
 

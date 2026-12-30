@@ -168,16 +168,38 @@ function buildCustomShaderSectionLines(shaderName, set, drawItem) {
 }
 
 /**
- * ZZMI 하이브리드 전용 네이티브 CustomShader 섹션 생성 (depth_write_mask = zero 금지, alpha 동기화)
+ * ZZMI 하이브리드: TTL alpha 값으로부터 인게임 네이티브 blend_factor 계산
+ * 공식: 1 - (1 - alpha) * 3 (0.0 ~ 1.0 클램프)
+ */
+export function computeHybridNativeBlendFactor(ttlAlpha) {
+  const a = Number(ttlAlpha);
+  if (!Number.isFinite(a)) return 0.85;
+  const bf = 1 - (1 - a) * 3;
+  return Math.max(0, Math.min(1, Math.round(bf * 1000) / 1000));
+}
+
+/**
+ * ZZMI 하이브리드: 인게임 네이티브 blend_factor로부터 TTL alpha 역산
+ * 공식: 1 - (1 - bf) / 3 (0.0 ~ 1.0 클램프)
+ */
+export function computeHybridTtlAlphaFromNative(nativeBf) {
+  const bf = Number(nativeBf);
+  if (!Number.isFinite(bf)) return 0.95;
+  const a = 1 - (1 - bf) / 3;
+  return Math.max(0, Math.min(1, Math.round(a * 1000) / 1000));
+}
+
+/**
+ * ZZMI 하이브리드 전용 네이티브 CustomShader 섹션 생성 (depth_write_mask = zero 금지, 1-(1-alpha)*3 보정)
  */
 function buildHybridCustomShaderLines(shaderName, alpha, drawItem) {
-  const aStr = formatNumber(alpha, 0.85);
+  const nativeBf = formatNumber(computeHybridNativeBlendFactor(alpha), 0.85);
   return [
     `[${shaderName}]`,
     'blend = ADD BLEND_FACTOR INV_BLEND_FACTOR',
-    `blend_factor[0] = ${aStr}`,
-    `blend_factor[1] = ${aStr}`,
-    `blend_factor[2] = ${aStr}`,
+    `blend_factor[0] = ${nativeBf}`,
+    `blend_factor[1] = ${nativeBf}`,
+    `blend_factor[2] = ${nativeBf}`,
     'blend_factor[3] = 1',
     'handling = skip',
     `drawindexed = ${drawItem.drawValue}`,
@@ -364,7 +386,7 @@ export function generateSetPreview(set, doc) {
   }
 
   if (set.mode === 'zzmi_hybrid') {
-    const alpha = Number(set.ttlAlpha ?? 0.85);
+    const alpha = Number(set.ttlAlpha ?? 0.95);
     const isOpaque = alpha >= 1;
     const shaderName = isOpaque ? '' : 'CustomShaderHybrid01';
     const callLines = buildHybridCallLines(
@@ -452,7 +474,7 @@ export function generateModifiedIni(doc, sets) {
     const set = itemToSet.get(item.id);
     if (!set) continue;
     const isCs = set.mode === 'custom_shader';
-    const isHybridSemi = set.mode === 'zzmi_hybrid' && Number(set.ttlAlpha ?? 0.85) < 1;
+    const isHybridSemi = set.mode === 'zzmi_hybrid' && Number(set.ttlAlpha ?? 0.95) < 1;
     if (!isCs && !isHybridSemi) continue;
 
     const ext = item.existingTransparency;
@@ -476,7 +498,7 @@ export function generateModifiedIni(doc, sets) {
     const set = itemToSet.get(item.id);
     if (!set) continue;
     const isCs = set.mode === 'custom_shader';
-    const isHybridSemi = set.mode === 'zzmi_hybrid' && Number(set.ttlAlpha ?? 0.85) < 1;
+    const isHybridSemi = set.mode === 'zzmi_hybrid' && Number(set.ttlAlpha ?? 0.95) < 1;
     if (!isCs && !isHybridSemi) continue;
 
     let shaderName = itemAssignedShaderName.get(item.id);
@@ -542,7 +564,7 @@ export function generateModifiedIni(doc, sets) {
         const resName = setResolvedTextureResource.get(set.id);
         newLines = buildTtlTextureLines(set, item, resName);
       } else if (set.mode === 'zzmi_hybrid') {
-        const alpha = Number(set.ttlAlpha ?? 0.85);
+        const alpha = Number(set.ttlAlpha ?? 0.95);
         const shaderName = alpha < 1 ? itemAssignedShaderName.get(item.id) : '';
         newLines = buildHybridCallLines(item, {
           alpha,

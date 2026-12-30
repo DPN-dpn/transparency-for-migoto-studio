@@ -79,10 +79,17 @@ function parseTransparencyCustomShader(sec, lines) {
       continue;
     }
 
-    const bfMatch = trimmed.match(/^blend_factor\[([0-3])\]\s*=\s*([0-9.+-]+)/i);
+    const bfMatch = trimmed.match(/^blend_factor\[([0-3])\]\s*=\s*(.+?)(?:\s*[;#].*)?$/i);
     if (bfMatch) {
       const idx = Number(bfMatch[1]);
-      const val = parseFloat(bfMatch[2]);
+      const rawExpr = bfMatch[2].trim();
+      const formulaMatch = rawExpr.match(/^1\s*-\s*\(\s*1\s*-\s*([0-9.]+)\s*\)\s*\*\s*([0-9.]+)$/);
+      let val = NaN;
+      if (formulaMatch) {
+        val = Math.max(0, Math.min(1, 1 - (1 - parseFloat(formulaMatch[1])) * parseFloat(formulaMatch[2])));
+      } else {
+        val = parseFloat(rawExpr);
+      }
       if (Number.isFinite(val)) {
         blendFactors[idx] = val;
       }
