@@ -955,7 +955,7 @@ export function createSetEditorPane({ context, state, onChange, onRefreshTexture
       const hybridHint = document.createElement('div');
       hybridHint.className = 'trp-notice info';
       hybridHint.innerHTML =
-        '<span>ℹ️</span><span>월드 네이티브 <code>blend_factor</code>는 <code>1 - (1 - α) × 3</code> 공식으로 자동 보정되며(0~1 범위), 배경 덮임 방지를 위해 <code>depth_write_mask</code>는 기본값(<code>all</code>)을 유지합니다.</span>';
+        '<span>ℹ️</span><span>월드 네이티브 <code>blend_factor</code>는 <code>1 - (1 - α) × 3</code> 고정 숫자로 자동 환산되며, 근접 카메라 대응을 위해 <code>if @ps-t3</code> 분기와 Reverse-Z 깊이(<code>greater_equal</code>, <code>all</code>)·스텐실(<code>ref = 128</code>) 복원이 자동 포함됩니다.</span>';
       optBox.append(hybridHint);
     }
 

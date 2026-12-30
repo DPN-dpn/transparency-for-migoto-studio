@@ -190,7 +190,9 @@ export function computeHybridTtlAlphaFromNative(nativeBf) {
 }
 
 /**
- * ZZMI 하이브리드 전용 네이티브 CustomShader 섹션 생성 (depth_write_mask = zero 금지, 1-(1-alpha)*3 보정)
+ * ZZMI 하이브리드 전용 네이티브 CustomShader 섹션 생성
+ * - blend_factor = 1 - (1 - alpha) * 3.0 계산된 고정 숫자 기입
+ * - 근접 카메라 대응 Reverse-Z 깊이(greater_equal, write=all) 및 스텐실(ref=128) 복원 필수 포함
  */
 function buildHybridCustomShaderLines(shaderName, alpha, drawItem) {
   const nativeBf = formatNumber(computeHybridNativeBlendFactor(alpha), 0.85);
@@ -201,31 +203,48 @@ function buildHybridCustomShaderLines(shaderName, alpha, drawItem) {
     `blend_factor[1] = ${nativeBf}`,
     `blend_factor[2] = ${nativeBf}`,
     'blend_factor[3] = 1',
+    'depth_enable = true',
+    'depth_func = greater_equal',
+    'depth_write_mask = all',
+    'stencil_enable = true',
+    'stencil_read_mask = 0xff',
+    'stencil_write_mask = 0xff',
+    'stencil_ref = 128',
+    'stencil_front = always replace keep keep',
+    'stencil_back = always replace keep keep',
     'handling = skip',
     `drawindexed = ${drawItem.drawValue}`,
   ];
 }
 
 /**
- * ZZMI 하이브리드 호출 블록 생성 (월드=네이티브 / 그림자 패스=일반 / 캐선창=TTL)
+ * ZZMI 하이브리드 호출 블록 생성
+ * - 월드(DRAW_TYPE == 4): 불투명은 일반 drawindexed, 반투명은 근접 깊이 프리패스 회피를 위해 if @ps-t3 내부에서 CustomShader 호출
+ * - 그림자 패스(!@o0 && @oD && ps != 770079): 일반 drawindexed
+ * - 캐선창/UI(else): TTL 드로우
  */
 function buildHybridCallLines(drawItem, { alpha, shaderName, keepDrawComment }) {
   const indent = drawItem.indent || '';
   const inner = `${indent}\t`;
+  const inner2 = `${indent}\t\t`;
   const { p1, p2, p3 } = parseDrawIndexedParams(drawItem.drawValue);
   const isOpaque = !shaderName || Number(alpha) >= 1;
-  const aStr = isOpaque ? '1' : formatNumber(alpha, 0.85);
+  const aStr = isOpaque ? '1' : formatNumber(alpha, 0.95);
 
-  const lines = [
-    `${indent}if DRAW_TYPE == 4`,
-    isOpaque
-      ? `${inner}drawindexed = ${drawItem.drawValue}`
-      : `${inner}run = ${shaderName}`,
+  const lines = [`${indent}if DRAW_TYPE == 4`];
+  if (isOpaque) {
+    lines.push(`${inner}drawindexed = ${drawItem.drawValue}`);
+  } else {
+    lines.push(`${inner}if @ps-t3`);
+    lines.push(`${inner2}run = ${shaderName}`);
+    lines.push(`${inner}endif`);
+  }
+  lines.push(
     `${indent}elif !@o0 && @oD && ps != 770079`,
     `${inner}drawindexed = ${drawItem.drawValue}`,
     `${indent}else`,
-    `${inner}$\\TTL\\alpha = ${aStr}`,
-  ];
+    `${inner}$\\TTL\\alpha = ${aStr}`
+  );
   if (p1) lines.push(`${inner}$\\TTL\\_1 = ${p1}`);
   lines.push(`${inner}$\\TTL\\_2 = ${p2 || '0'}`);
   if (p3 && p3 !== '0') {

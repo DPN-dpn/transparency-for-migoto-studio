@@ -297,7 +297,7 @@ function tryParseHybridBlock(lines, ifLine, maxLine, customShadersByName) {
 
   if (elifLine === -1 || elseLine === -1 || endifLine === -1) return null;
 
-  // 1) if DRAW_TYPE == 4 내부 확인 (단일 항목만 매칭)
+  // 1) if DRAW_TYPE == 4 내부 확인 (단일 항목만 매칭, if @ps-t3 래핑 허용)
   let shaderSectionName = '';
   let worldDrawValue = '';
   let worldActionCount = 0;
@@ -305,6 +305,9 @@ function tryParseHybridBlock(lines, ifLine, maxLine, customShadersByName) {
   for (let k = ifLine + 1; k < elifLine; k++) {
     const t = lines[k].trim();
     if (!t || t.startsWith(';') || t.startsWith('#')) continue;
+    if (/^if\s+@ps-t3\b/i.test(t) || /^endif\b/i.test(t)) {
+      continue;
+    }
     const csM = t.match(/^run\s*=\s*(CustomShader[^\s;#]+)/i);
     if (csM) {
       shaderSectionName = csM[1].trim();
