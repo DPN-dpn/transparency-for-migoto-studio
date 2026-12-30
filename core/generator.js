@@ -218,9 +218,9 @@ function buildHybridCustomShaderLines(shaderName, alpha, drawItem) {
 }
 
 /**
- * ZZMI 하이브리드 호출 블록 생성
- * - 월드(DRAW_TYPE == 4): 불투명은 일반 drawindexed, 반투명은 근접 깊이 프리패스 회피를 위해 if @ps-t3 내부에서 CustomShader 호출
- * - 그림자 패스(!@o0 && @oD && ps != 770079): 일반 drawindexed
+ * ZZMI 하이브리드 호출 블록 생성 (그림자 패스 최상단 순서 중요)
+ * - 그림자 패스(!@o0 && @oD && ps != 770079): $in_world = 1 기록 + 일반 drawindexed
+ * - 월드(DRAW_TYPE == 4 || $in_world == 1): 불투명은 일반 drawindexed, 반투명은 if @ps-t3 내부에서 CustomShader 호출
  * - 캐선창/UI(else): TTL 드로우
  */
 function buildHybridCallLines(drawItem, { alpha, shaderName, keepDrawComment }) {
@@ -231,7 +231,12 @@ function buildHybridCallLines(drawItem, { alpha, shaderName, keepDrawComment }) 
   const isOpaque = !shaderName || Number(alpha) >= 1;
   const aStr = isOpaque ? '1' : formatNumber(alpha, 0.95);
 
-  const lines = [`${indent}if DRAW_TYPE == 4`];
+  const lines = [
+    `${indent}if !@o0 && @oD && ps != 770079`,
+    `${inner}$in_world = 1`,
+    `${inner}drawindexed = ${drawItem.drawValue}`,
+    `${indent}elif DRAW_TYPE == 4 || $in_world == 1`,
+  ];
   if (isOpaque) {
     lines.push(`${inner}drawindexed = ${drawItem.drawValue}`);
   } else {
@@ -239,12 +244,7 @@ function buildHybridCallLines(drawItem, { alpha, shaderName, keepDrawComment }) 
     lines.push(`${inner2}run = ${shaderName}`);
     lines.push(`${inner}endif`);
   }
-  lines.push(
-    `${indent}elif !@o0 && @oD && ps != 770079`,
-    `${inner}drawindexed = ${drawItem.drawValue}`,
-    `${indent}else`,
-    `${inner}$\\TTL\\alpha = ${aStr}`
-  );
+  lines.push(`${indent}else`, `${inner}$\\TTL\\alpha = ${aStr}`);
   if (p1) lines.push(`${inner}$\\TTL\\_1 = ${p1}`);
   lines.push(`${inner}$\\TTL\\_2 = ${p2 || '0'}`);
   if (p3 && p3 !== '0') {
@@ -257,6 +257,96 @@ function buildHybridCallLines(drawItem, { alpha, shaderName, keepDrawComment }) 
     lines.push(`${indent}; drawindexed = ${drawItem.drawValue}`);
   }
   return lines;
+}
+
+/**
+ * [Constants] / [Present]의 $in_world 프레임 플래그 자동 주입 또는 정리
+ */
+function syncInWorldFlagSections(lines, needInWorld, hadHybridBefore) {
+  const result = [...lines];
+
+  const findSectionRange = sectionNameLower => {
+    let start = -1;
+    for (let i = 0; i < result.length; i++) {
+      const m = result[i].trim().match(/^\[([^\]]+)\]/);
+      if (!m) continue;
+      if (start !== -1) return { start, end: i - 1 };
+      if (m[1].trim().toLowerCase() === sectionNameLower) start = i;
+    }
+    if (start !== -1) return { start, end: result.length - 1 };
+    return null;
+  };
+
+  if (needInWorld) {
+    // 1) [Constants]에 global $in_world = 0 보장
+    let constRange = findSectionRange('constants');
+    if (constRange) {
+      let hasDecl = false;
+      for (let i = constRange.start + 1; i <= constRange.end; i++) {
+        if (/^global\b.*\b\$in_world\b/i.test(result[i].trim())) {
+          hasDecl = true;
+          break;
+        }
+      }
+      if (!hasDecl) {
+        result.splice(constRange.start + 1, 0, 'global $in_world = 0');
+      }
+    } else {
+      // 첫 섹션 헤더 직전(namespace/상단 주석 아래)에 [Constants] 삽입
+      let insertAt = result.findIndex(l => /^\[[^\]]+\]/.test(l.trim()));
+      if (insertAt === -1) insertAt = 0;
+      const block = ['[Constants]', 'global $in_world = 0', ''];
+      result.splice(insertAt, 0, ...block);
+    }
+
+    // 2) [Present]에 post $in_world = 0 보장
+    const presentRange = findSectionRange('present');
+    if (presentRange) {
+      let hasPost = false;
+      for (let i = presentRange.start + 1; i <= presentRange.end; i++) {
+        if (/^post\s+\$in_world\s*=\s*0\b/i.test(result[i].trim())) {
+          hasPost = true;
+          break;
+        }
+      }
+      if (!hasPost) {
+        result.splice(presentRange.start + 1, 0, 'post $in_world = 0');
+      }
+    } else {
+      constRange = findSectionRange('constants');
+      const insertAt = constRange ? constRange.end + 1 : 0;
+      const block = ['', '[Present]', 'post $in_world = 0', ''];
+      result.splice(insertAt, 0, ...block);
+    }
+  } else if (hadHybridBefore) {
+    // 하이브리드 세트가 모두 제거된 경우 자동 삽입했던 $in_world 라인 정리
+    const removeLineAndEmptySection = (sectionNameLower, lineRegex) => {
+      const range = findSectionRange(sectionNameLower);
+      if (!range) return;
+      for (let i = range.end; i > range.start; i--) {
+        if (lineRegex.test(result[i].trim())) {
+          result.splice(i, 1);
+        }
+      }
+      const updated = findSectionRange(sectionNameLower);
+      if (!updated) return;
+      let hasOtherContent = false;
+      for (let i = updated.start + 1; i <= updated.end; i++) {
+        if (result[i].trim() !== '') {
+          hasOtherContent = true;
+          break;
+        }
+      }
+      if (!hasOtherContent) {
+        result.splice(updated.start, updated.end - updated.start + 1);
+      }
+    };
+
+    removeLineAndEmptySection('present', /^post\s+\$in_world\s*=\s*0\b/i);
+    removeLineAndEmptySection('constants', /^global\s+\$in_world\s*=\s*0\b/i);
+  }
+
+  return result;
 }
 
 /**
@@ -413,6 +503,13 @@ export function generateSetPreview(set, doc) {
       { alpha, shaderName, keepDrawComment: Boolean(set.keepTtlDrawComment) }
     );
     const out = [
+      '; [상단 자동 추가: Constants / Present]',
+      '[Constants]',
+      'global $in_world = 0',
+      '',
+      '[Present]',
+      'post $in_world = 0',
+      '',
       `; [적용 위치: ${sampleItem.sectionName}] (ZZMI 하이브리드)`,
       ...callLines,
     ];
@@ -707,10 +804,17 @@ export function generateModifiedIni(doc, sets) {
     }
   }
 
+  // E. ZZMI 하이브리드용 [Constants] / [Present] $in_world 플래그 동기화
+  const hasActiveHybrid = validSets.some(s => s.mode === 'zzmi_hybrid');
+  const hadHybridBefore = doc.allDrawItems.some(
+    it => it.existingTransparency?.mode === 'zzmi_hybrid'
+  );
+  const syncedLines = syncInWorldFlagSections(outLines, hasActiveHybrid, hadHybridBefore);
+
   // 과도한 연속 빈 줄(3줄 이상)을 최대 2줄로 정리
   const cleaned = [];
   let blankRun = 0;
-  for (const line of outLines) {
+  for (const line of syncedLines) {
     if (line.trim() === '') {
       blankRun++;
       if (blankRun <= 2) cleaned.push(line);

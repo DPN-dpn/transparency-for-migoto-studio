@@ -308,7 +308,7 @@ export function createSetEditorPane({ context, state, onChange, onRefreshTexture
       zzmiWarn.className = 'trp-notice warn';
       zzmiWarn.innerHTML =
         set.mode === 'zzmi_hybrid'
-          ? `<span>⚠️</span><span><b>ZZMI + TTLib 전용 기능:</b> 인게임 월드(<code>DRAW_TYPE == 4</code>)는 네이티브 블렌딩, 그림자 패스(<code>ps != 770079</code>)는 일반 드로우, 캐선창은 TTL로 분기합니다.</span>`
+          ? `<span>⚠️</span><span><b>ZZMI + TTLib 전용 기능:</b> 최상단 그림자 패스(<code>!@o0 &amp;&amp; @oD &amp;&amp; ps != 770079</code>)에서 <code>$in_world = 1</code>을 기록하고, 월드(<code>DRAW_TYPE == 4 || $in_world == 1</code>)는 네이티브 블렌딩, 캐선창은 TTL로 분기합니다.</span>`
           : `<span>⚠️</span><span><b>ZZMI 전용 기능:</b> TTL(Transparency Texture Lib)은 ZZMI 환경에서만 동작합니다. 원신(GIMI), 스타레일(SRMI) 등 다른 게임에서는 <b>CustomShader (범용)</b> 방식을 사용해 주세요.</span>`;
       modeBox.append(zzmiWarn);
     }
@@ -955,7 +955,7 @@ export function createSetEditorPane({ context, state, onChange, onRefreshTexture
       const hybridHint = document.createElement('div');
       hybridHint.className = 'trp-notice info';
       hybridHint.innerHTML =
-        '<span>ℹ️</span><span>월드 네이티브 <code>blend_factor</code>는 <code>1 - (1 - α) × 3</code> 고정 숫자로 자동 환산되며, 근접 카메라 대응을 위해 <code>if @ps-t3</code> 분기와 Reverse-Z 깊이(<code>greater_equal</code>, <code>all</code>)·스텐실(<code>ref = 128</code>) 복원이 자동 포함됩니다.</span>';
+        '<span>ℹ️</span><span><code>[Constants]</code> / <code>[Present]</code>의 <code>$in_world</code> 프레임 플래그가 자동 관리되며, <code>blend_factor = 1 - (1 - α) × 3</code> 고정 숫자 환산과 근접 카메라 대응(<code>if @ps-t3</code> + Reverse-Z 깊이·스텐실 <code>ref = 128</code> 복원)이 자동 포함됩니다.</span>';
       optBox.append(hybridHint);
     }
 

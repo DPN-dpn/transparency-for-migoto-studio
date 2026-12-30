@@ -250,21 +250,23 @@ function inferCommonShaderPrefix(names) {
 }
 
 /**
- * 단일 drawindexed용 ZZMI 하이브리드 블록 감지:
- * if DRAW_TYPE == 4
- *   (run = CustomShader... 또는 drawindexed = ...)
- * elif !@o0 && @oD && ps != 770079
+ * 단일 drawindexed용 ZZMI 하이브리드 블록 감지 (신규 그림자 최상단 구조 + 구버전 DRAW_TYPE 최상단 구조 모두 호환):
+ * [신규]
+ * if !@o0 && @oD && ps != 770079
+ *   $in_world = 1
  *   drawindexed = ...
+ * elif DRAW_TYPE == 4 || $in_world == 1
+ *   (if @ps-t3 -> run = CustomShader... / 또는 drawindexed = ...)
  * else
  *   $\TTL\alpha = ...
- *   $\TTL\_1 = ...
- *   $\TTL\_2 = ...
  *   run = CommandList\TTL\Draw
  * endif
  */
 function tryParseHybridBlock(lines, ifLine, maxLine, customShadersByName) {
   const ifTrim = lines[ifLine].trim();
-  if (!/^if\s+DRAW_TYPE\s*==\s*4\b/i.test(ifTrim)) return null;
+  const isNewShadowFirst = /^if\s+!@o0\s*&&\s*@oD\s*&&\s*ps\s*!=\s*770079\b/i.test(ifTrim);
+  const isOldWorldFirst = /^if\s+DRAW_TYPE\s*==\s*4\b/i.test(ifTrim);
+  if (!isNewShadowFirst && !isOldWorldFirst) return null;
 
   let elifLine = -1;
   let elseLine = -1;
@@ -287,8 +289,11 @@ function tryParseHybridBlock(lines, ifLine, maxLine, customShadersByName) {
       continue;
     }
     if (depth === 0) {
-      if (/^(?:elif|else\s+if)\s+/i.test(t) && /770079/.test(t) && elifLine === -1) {
-        elifLine = k;
+      if (/^(?:elif|else\s+if)\s+/i.test(t) && elifLine === -1) {
+        const validElif = isNewShadowFirst
+          ? /DRAW_TYPE\s*==\s*4/i.test(t)
+          : /770079/.test(t);
+        if (validElif) elifLine = k;
       } else if (/^else\b/i.test(t) && elseLine === -1) {
         elseLine = k;
       }
@@ -297,12 +302,17 @@ function tryParseHybridBlock(lines, ifLine, maxLine, customShadersByName) {
 
   if (elifLine === -1 || elseLine === -1 || endifLine === -1) return null;
 
-  // 1) if DRAW_TYPE == 4 내부 확인 (단일 항목만 매칭, if @ps-t3 래핑 허용)
+  const worldStart = isNewShadowFirst ? elifLine + 1 : ifLine + 1;
+  const worldEnd = isNewShadowFirst ? elseLine : elifLine;
+  const shadowStart = isNewShadowFirst ? ifLine + 1 : elifLine + 1;
+  const shadowEnd = isNewShadowFirst ? elifLine : elseLine;
+
+  // 1) 월드 분기 확인 (단일 항목만 매칭, if @ps-t3 래핑 허용)
   let shaderSectionName = '';
   let worldDrawValue = '';
   let worldActionCount = 0;
 
-  for (let k = ifLine + 1; k < elifLine; k++) {
+  for (let k = worldStart; k < worldEnd; k++) {
     const t = lines[k].trim();
     if (!t || t.startsWith(';') || t.startsWith('#')) continue;
     if (/^if\s+@ps-t3\b/i.test(t) || /^endif\b/i.test(t)) {
@@ -320,16 +330,16 @@ function tryParseHybridBlock(lines, ifLine, maxLine, customShadersByName) {
       worldActionCount++;
       continue;
     }
-    // 예상치 못한 구문이 있으면 자동 블록으로 간주하지 않음
     return null;
   }
   if (worldActionCount !== 1) return null;
 
-  // 2) elif 그림자 패스 내부 확인
+  // 2) 그림자 패스 분기 확인 ($in_world = 1 허용)
   let shadowDrawValue = '';
-  for (let k = elifLine + 1; k < elseLine; k++) {
+  for (let k = shadowStart; k < shadowEnd; k++) {
     const t = lines[k].trim();
     if (!t || t.startsWith(';') || t.startsWith('#')) continue;
+    if (/^\$in_world\s*=\s*1\b/i.test(t)) continue;
     const dM = t.match(/^drawindexed\s*=\s*(.+?)(?:\s*[;#].*)?$/i);
     if (dM) {
       shadowDrawValue = dM[1].trim();
